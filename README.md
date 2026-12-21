@@ -1,0 +1,106 @@
+# LightMonitor
+
+A tiny, portable Windows GUI for controlling the physical settings of a monitor over DDC/CI (VESA MCCS).
+
+It talks to the monitor through the display's I2C/DDC channel using `dxva2.dll`; no driver, service, installer, or administrator privileges are required.
+
+## Download
+
+Download the latest portable build from [Releases](https://github.com/LeSoviet/LightMonitor/releases/latest). Unzip it and run `LightMonitor.exe`.
+
+## Screenshots
+
+![LightMonitor main window](docs/screenshots/main-window.png)
+
+![LightMonitor tray popup](docs/screenshots/tray-popup.png)
+
+## Features
+
+- Brightness and contrast sliders with live DDC/CI updates.
+- RGB gain controls (available while the monitor is in the **User 1** color preset).
+- Color preset selection (`6500 K`, `7500 K`, `9300 K`, `User 1`).
+- Input source selection (`HDMI-1`, `VGA`).
+- Compact tray icon and popup with brightness and contrast controls.
+- Optional **Start on startup (minimized)** checkbox (per-user, no admin required).
+- Portable single executable with a matching command-line tool.
+- Light and dark Windows 11-style UI.
+
+## Requirements
+
+- Windows 10 or Windows 11 (x64).
+- A monitor with **DDC/CI** enabled in its own OSD menu.
+- No additional runtime dependencies. `dxva2.dll` is loaded dynamically from Windows.
+
+## Usage
+
+Run `build\LightMonitor.exe`:
+
+1. Move a slider to change the setting on the physical monitor. Changes are applied automatically.
+2. Select a color preset or input source from the dropdowns.
+3. Check **Start on startup (minimized)** to launch LightMonitor hidden in the tray when you sign in.
+4. Close or minimize the window to keep it running in the system tray.
+   - Double-click the tray icon to restore the main window.
+   - Right-click the tray icon to open the compact popup or quit.
+
+RGB gain sliders only take effect when the monitor's color preset is set to **User 1**.
+
+## Command-line tool
+
+`build\LightMonitor-cli.exe` exposes the same DDC/CI layer from a terminal:
+
+```text
+LightMonitor-cli                     show every known feature
+LightMonitor-cli features            list feature names and VCP codes
+LightMonitor-cli <feature>           read one feature
+LightMonitor-cli <feature> <value>   write one feature (0-100, 0x hex or +5/-5)
+LightMonitor-cli get <code>          read an arbitrary VCP code
+LightMonitor-cli set <code> <value>  write an arbitrary VCP code
+LightMonitor-cli caps                dump the monitor capabilities string
+LightMonitor-cli list                list physical monitors
+```
+
+Examples:
+
+```powershell
+.\LightMonitor-cli.exe brightness 40
+.\LightMonitor-cli.exe brightness +5
+.\LightMonitor-cli.exe contrast 50
+.\LightMonitor-cli.exe input 17
+```
+
+## Building
+
+Requirements: MinGW-w64 `gcc` and `windres` available in `PATH`.
+
+```powershell
+.\scripts\build.bat
+```
+
+Build outputs:
+
+```text
+build\LightMonitor.exe
+build\LightMonitor-cli.exe
+```
+
+## Project structure
+
+```text
+LightMonitor\
+├── build\                 generated binaries
+├── docs\screenshots\      README screenshots
+├── resources\
+│   ├── lightmonitor.ico
+│   └── lightmonitor.rc
+├── scripts\
+│   └── build.bat
+└── src\
+    ├── lightmonitor.c     Win32 GUI
+    └── lightmonitor-cli.c DDC/CI command-line tool
+```
+
+## Notes
+
+- DDC/CI support varies between monitors and inputs. If a value does not answer, check that DDC/CI is enabled in the monitor's OSD.
+- The startup entry points to the current executable path. If the folder is moved, toggle the option off and on again to refresh the entry.
+- The app is designed to stay small and portable: all state lives in the registry under the current user, and no background service is installed.
