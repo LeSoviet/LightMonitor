@@ -23,6 +23,7 @@ description: Work on LightMonitor's Win32 DDC/CI GUI/CLI, tray behavior, startup
 - **Title**: `LightMonitor - <monitor name>`.
 - **No admin / no install**: keep portable and per-user.
 - **Spacing and text hierarchy**: use 4/8/12/16 logical px (`S()`) steps; keep >= 8 px between controls/buttons/combos, between cards, and between lists and scrollbars (center scrollbars in their gutter). Make section headers, labels, values, hints and status visually distinct with font/color; never ship flat text with no hierarchy. Inspect a screenshot of the changed window before finishing.
+- **Interaction direction**: wheel up increases slider values or scrolls lists up; wheel down decreases values or scrolls down; dragging up/right increases and scrollbar thumbs move down/right with increasing offset. Never invert wheel/drag/scroll direction.
 
 ## Build & Test
 

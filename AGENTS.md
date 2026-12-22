@@ -36,6 +36,7 @@ LightMonitor is a tiny portable Win32 GUI + CLI for controlling physical monitor
 - Keep README screenshots/docs in English.
 - **Spacing scale**: use 4/8/12/16 logical px (`S()`) steps. Card padding 12-16 px; 8 px gap between cards; at least 8 px between controls, buttons or combo boxes; at least 8 px between lists and scrollbars (center scrollbars in their gutter). Never leave a control closer than 8 px to a card edge, another control, or the window edge.
 - **Text hierarchy (never flat)**: every screen must visually distinguish page/section labels, control labels and values, and status/hint text using font size, weight and color. Never render titles, section headers, descriptions and status in the same style/color. For new UI elements, use the theme's primary/secondary text colors and existing fonts; status/feedback must not look like a static label.
+- **Interaction direction**: mouse wheel up increases the value under the cursor (sliders/knobs) or scrolls lists toward the top; wheel down decreases the value or scrolls toward the end. Dragging up/right increases; scrollbar thumbs move down/right as the scroll offset grows. Never invert wheel, drag or scrollbar direction.
 - Before finishing any UI change, capture and inspect a screenshot: check grid alignment, >= 8 px gutters, and that section headers, labels, values and status are distinguishable at a glance.
 
 ## Verification
