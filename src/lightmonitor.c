@@ -319,6 +319,37 @@ static void track_hover(HWND hwnd, UINT msg)
 
 static LRESULT CALLBACK track_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 {
+    if (msg == WM_MOUSEWHEEL) {
+        if (!IsWindowEnabled(hwnd))
+            return 0;
+        int wheel = GET_WHEEL_DELTA_WPARAM(wp);
+        if (wheel == 0)
+            return 0;
+        static int accum;
+        if (accum != 0 && ((accum > 0) != (wheel > 0)))
+            accum = 0;
+        accum += wheel;
+        int steps = accum / WHEEL_DELTA;
+        accum -= steps * WHEEL_DELTA;
+        if (steps == 0)
+            return 0;
+        int line = (int)SendMessageA(hwnd, TBM_GETLINESIZE, 0, 0);
+        if (line <= 0)
+            line = 1;
+        int lo = (int)SendMessageA(hwnd, TBM_GETRANGEMIN, 0, 0);
+        int hi = (int)SendMessageA(hwnd, TBM_GETRANGEMAX, 0, 0);
+        int pos = (int)SendMessageA(hwnd, TBM_GETPOS, 0, 0);
+        int target = pos + steps * line;
+        if (target < lo) target = lo;
+        if (target > hi) target = hi;
+        if (target != pos) {
+            SendMessageA(hwnd, TBM_SETPOS, TRUE, (LPARAM)target);
+            HWND parent = GetParent(hwnd);
+            if (parent)
+                SendMessageA(parent, WM_HSCROLL, 0, (LPARAM)hwnd);
+        }
+        return 0;
+    }
     track_hover(hwnd, msg);
     if (msg == WM_ERASEBKGND)
         return 1;
