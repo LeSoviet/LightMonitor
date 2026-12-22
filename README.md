@@ -16,10 +16,14 @@ Download the latest portable build from [Releases](https://github.com/LeSoviet/L
 
 ## Features
 
-- Brightness and contrast sliders with live DDC/CI updates.
-- RGB gain controls (available while the monitor is in the **User 1** color preset).
-- Color preset selection (`6500 K`, `7500 K`, `9300 K`, `User 1`).
-- Input source selection (`HDMI-1`, `VGA`).
+- **Monitor (hardware)** section over DDC/CI:
+  - Brightness and contrast sliders with live updates.
+  - RGB gain controls (available while the monitor is in the **User 1** color preset).
+  - Color preset selection (`6500 K`, `7500 K`, `9300 K`, `User 1`).
+  - Input source selection (`HDMI-1`, `VGA`).
+- **Driver (software)** section applied to the desktop color pipeline, with no DDC/CI:
+  - Color temperature (`4000-10000 K`), brightness (`-100` to `100`), hue (`-30` to `30`), contrast (`0-200`) and saturation (`0-200`), with a **Reset** button.
+  - Values are saved per user and applied while LightMonitor is running; the previous fullscreen color effect is restored on exit.
 - Compact tray icon and popup with brightness and contrast controls.
 - Optional **Start on startup (minimized)** checkbox (per-user, no admin required).
 - Creates a **LightMonitor** shortcut on the desktop on launch (no admin required).
@@ -108,3 +112,4 @@ LightMonitor\
 - The desktop shortcut is refreshed on every launch to point to the current executable path, so moving the portable folder does not leave a broken shortcut.
 - Clicking **Show desktop** minimizes LightMonitor normally to the taskbar instead of hiding it to the tray.
 - The app is designed to stay small and portable: all state lives in the registry under the current user, and no background service is installed.
+- Software color uses the Windows Magnification API fullscreen color matrix (`magnification.dll`, loaded dynamically). It affects the whole desktop while LightMonitor is running and is restored when the app quits.

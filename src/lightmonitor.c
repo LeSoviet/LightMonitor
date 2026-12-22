@@ -15,6 +15,7 @@
 #include <objbase.h>
 #include <stdio.h>
 #include <string.h>
+#include <math.h>
 
 #define MAX_PHYS_MONITORS 16
 #define DESC_LEN 128
@@ -49,6 +50,14 @@ enum {
     ID_QUIT,
     ID_CONFIG = 110,
     ID_STARTUP = 111,
+    ID_SW_TEMP = 120,
+    ID_SW_BRIGHT,
+    ID_SW_HUE,
+    ID_SW_CONTRAST,
+    ID_SW_SAT,
+    ID_SW_RESET = 130,
+    ID_HEAD_MON = 140,
+    ID_HEAD_DRV,
     ID_STATUS = 201,
     ID_VALUE_BASE = 301,
     TIMER_APPLY = 1,
@@ -424,9 +433,9 @@ static int ui_message(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, LRESULT *result
             if (canvas_begin(&c, dc, rc.right, rc.bottom, T.card))
                 canvas_end(&c, 0, 0);
         } else if (canvas_begin(&c, dc, rc.right, rc.bottom, T.bg)) {
-            boxed(&c, S(12), S(8), rc.right - S(12), S(304), S(8), T.card, T.border);
-            boxed(&c, S(12), S(312), rc.right - S(12), S(408), S(8), T.card, T.border);
-            boxed(&c, S(12), S(416), rc.right - S(12), rc.bottom - S(12), S(8), T.card, T.border);
+            boxed(&c, S(12), S(8), rc.right - S(12), S(334), S(8), T.card, T.border);
+            boxed(&c, S(12), S(342), rc.right - S(12), S(602), S(8), T.card, T.border);
+            boxed(&c, S(12), S(610), rc.right - S(12), rc.bottom - S(12), S(8), T.card, T.border);
             canvas_end(&c, 0, 0);
         }
         EndPaint(hwnd, &ps);
@@ -435,7 +444,9 @@ static int ui_message(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, LRESULT *result
     }
 
     case WM_CTLCOLORSTATIC: {
-        int status = GetDlgCtrlID((HWND)lp) == ID_STATUS;
+        int status = GetDlgCtrlID((HWND)lp) == ID_STATUS ||
+                     GetDlgCtrlID((HWND)lp) == ID_HEAD_MON ||
+                     GetDlgCtrlID((HWND)lp) == ID_HEAD_DRV;
         SetTextColor((HDC)wp, status ? T.text2 : T.text);
         SetBkColor((HDC)wp, T.card);
         *result = (LRESULT)g_card_brush;
@@ -587,6 +598,257 @@ static void set_status(const char *text)
 {
     if (g_status)
         SetWindowTextA(g_status, text);
+}
+
+/* ---------------- Software color (driver-like, no DDC) ---------------- */
+
+enum { SW_TEMP, SW_BRIGHT, SW_HUE, SW_CONTRAST, SW_SAT, SW_COUNT };
+
+typedef struct {
+    int         id;
+    const char *label;
+    int         min, max, def, initial, step;
+} SW_SLIDER;
+
+static const SW_SLIDER sw_sliders[SW_COUNT] = {
+    { ID_SW_TEMP,     "Color temperature", 4000, 10000, 6500, 6500, 50 },
+    { ID_SW_BRIGHT,   "Brightness",         -100,   100,    0,  -20,  1 },
+    { ID_SW_HUE,      "Hue",                 -30,    30,    0,    0,  1 },
+    { ID_SW_CONTRAST, "Contrast",              0,   200,  100,   80,  1 },
+    { ID_SW_SAT,      "Saturation",            0,   200,  100,   70,  1 },
+};
+
+static const char *kAppKey = "Software\\LightMonitor";
+static const char *kSwValueNames[SW_COUNT] = {
+    "ColorTemp", "Brightness", "Hue", "Contrast", "Saturation",
+};
+
+typedef struct { float transform[5][5]; } MAG_EFFECT;
+typedef BOOL (WINAPI *PFN_MagInit)(void);
+typedef BOOL (WINAPI *PFN_MagUninit)(void);
+typedef BOOL (WINAPI *PFN_MagSetFull)(const void *);
+typedef BOOL (WINAPI *PFN_MagGetFull)(void *);
+
+static PFN_MagInit   pMagInit;
+static PFN_MagUninit pMagUninit;
+static PFN_MagSetFull pMagSetFull;
+static PFN_MagGetFull pMagGetFull;
+static MAG_EFFECT    g_mag_base;
+static int           g_mag_ok;
+static int           g_sw_vals[SW_COUNT];
+static HWND          g_sw_trackbars[SW_COUNT];
+static HWND          g_sw_values[SW_COUNT];
+static int           g_sw_dirty[SW_COUNT];
+
+static void mat_identity(MAG_EFFECT *m)
+{
+    memset(m, 0, sizeof(*m));
+    for (int i = 0; i < 5; i++)
+        m->transform[i][i] = 1.0f;
+}
+
+static void mat_mul(const MAG_EFFECT *a, const MAG_EFFECT *b, MAG_EFFECT *out)
+{
+    MAG_EFFECT r;
+    for (int i = 0; i < 5; i++)
+        for (int j = 0; j < 5; j++) {
+            float sum = 0.0f;
+            for (int k = 0; k < 5; k++)
+                sum += a->transform[i][k] * b->transform[k][j];
+            r.transform[i][j] = sum;
+        }
+    *out = r;
+}
+
+static void kelvin_rgb(double k, double *r, double *g, double *b)
+{
+    double t = k / 100.0;
+    if (t <= 66.0) {
+        *r = 255.0;
+        *g = 99.4708025861 * log(t) - 161.1195681661;
+        *b = t <= 19.0 ? 0.0
+                       : 138.5177312231 * log(t - 10.0) - 305.0447927307;
+    } else {
+        *r = 329.698727446 * pow(t - 60.0, -0.1332047592);
+        *g = 288.1221695283 * pow(t - 60.0, -0.0755148492);
+        *b = 255.0;
+    }
+    if (*r < 0.0) *r = 0.0;
+    if (*g < 0.0) *g = 0.0;
+    if (*b < 0.0) *b = 0.0;
+    if (*r > 255.0) *r = 255.0;
+    if (*g > 255.0) *g = 255.0;
+    if (*b > 255.0) *b = 255.0;
+}
+
+static void build_temperature(int kelvin, MAG_EFFECT *m)
+{
+    double tr, tg, tb, nr, ng, nb, max;
+    mat_identity(m);
+    kelvin_rgb((double)kelvin, &tr, &tg, &tb);
+    kelvin_rgb(6500.0, &nr, &ng, &nb);
+    tr /= nr;
+    tg /= ng;
+    tb /= nb;
+    max = tr > tg ? tr : tg;
+    if (tb > max)
+        max = tb;
+    if (max > 0.0) {
+        tr /= max;
+        tg /= max;
+        tb /= max;
+    }
+    m->transform[0][0] = (float)tr;
+    m->transform[1][1] = (float)tg;
+    m->transform[2][2] = (float)tb;
+}
+
+static void build_saturation(double s, MAG_EFFECT *m)
+{
+    const double lr = 0.2126, lg = 0.7152, lb = 0.0722;
+    mat_identity(m);
+    m->transform[0][0] = (float)(lr + s * (1.0 - lr));
+    m->transform[1][0] = (float)(lg - s * lg);
+    m->transform[2][0] = (float)(lb - s * lb);
+    m->transform[0][1] = (float)(lr - s * lr);
+    m->transform[1][1] = (float)(lg + s * (1.0 - lg));
+    m->transform[2][1] = (float)(lb - s * lb);
+    m->transform[0][2] = (float)(lr - s * lr);
+    m->transform[1][2] = (float)(lg - s * lg);
+    m->transform[2][2] = (float)(lb + s * (1.0 - lb));
+}
+
+static void build_hue(double degrees, MAG_EFFECT *m)
+{
+    double a = degrees * 3.14159265358979323846 / 180.0;
+    double c = cos(a), s = sin(a);
+    mat_identity(m);
+    m->transform[0][0] = (float)(0.213 + 0.787 * c - 0.213 * s);
+    m->transform[1][0] = (float)(0.213 - 0.213 * c + 0.143 * s);
+    m->transform[2][0] = (float)(0.213 - 0.213 * c - 0.787 * s);
+    m->transform[0][1] = (float)(0.715 - 0.715 * c - 0.715 * s);
+    m->transform[1][1] = (float)(0.715 + 0.285 * c + 0.140 * s);
+    m->transform[2][1] = (float)(0.715 - 0.715 * c + 0.715 * s);
+    m->transform[0][2] = (float)(0.072 - 0.072 * c + 0.928 * s);
+    m->transform[1][2] = (float)(0.072 - 0.072 * c - 0.283 * s);
+    m->transform[2][2] = (float)(0.072 + 0.928 * c + 0.072 * s);
+}
+
+static void build_software_matrix(MAG_EFFECT *out)
+{
+    MAG_EFFECT step, total;
+    double contrast = g_sw_vals[SW_CONTRAST] / 100.0;
+    double bright = g_sw_vals[SW_BRIGHT] / 100.0 * 0.25;
+    double sat = g_sw_vals[SW_SAT] / 100.0;
+
+    mat_identity(&total);
+    build_temperature(g_sw_vals[SW_TEMP], &step);
+    mat_mul(&total, &step, &total);
+
+    mat_identity(&step);
+    step.transform[0][0] = step.transform[1][1] = step.transform[2][2] = (float)contrast;
+    step.transform[4][0] = step.transform[4][1] = step.transform[4][2] =
+        (float)(0.5 * (1.0 - contrast) + bright);
+    mat_mul(&total, &step, &total);
+
+    build_hue((double)g_sw_vals[SW_HUE], &step);
+    mat_mul(&total, &step, &total);
+
+    build_saturation(sat, &step);
+    mat_mul(&total, &step, &total);
+    *out = total;
+}
+
+static int clamp_int(int v, int lo, int hi)
+{
+    return v < lo ? lo : (v > hi ? hi : v);
+}
+
+static void load_sw_values(void)
+{
+    for (int i = 0; i < SW_COUNT; i++) {
+        DWORD v = 0, size = sizeof(v);
+        int val = sw_sliders[i].initial;
+        if (RegGetValueA(HKEY_CURRENT_USER, kAppKey, kSwValueNames[i],
+                         RRF_RT_REG_DWORD, NULL, &v, &size) == ERROR_SUCCESS)
+            val = (int)v;
+        g_sw_vals[i] = clamp_int(val, sw_sliders[i].min, sw_sliders[i].max);
+    }
+}
+
+static void save_sw_value(int index)
+{
+    HKEY key = NULL;
+    DWORD v = (DWORD)g_sw_vals[index];
+    if (RegCreateKeyExA(HKEY_CURRENT_USER, kAppKey, 0, NULL, 0, KEY_SET_VALUE, NULL,
+                        &key, NULL) != ERROR_SUCCESS)
+        return;
+    RegSetValueExA(key, kSwValueNames[index], 0, REG_DWORD, (const BYTE *)&v, sizeof(v));
+    RegCloseKey(key);
+}
+
+static void update_sw_value_label(int index, int value)
+{
+    char buf[16];
+    if (index == SW_TEMP)
+        wsprintfA(buf, "%d K", value);
+    else
+        wsprintfA(buf, "%d", value);
+    SetWindowTextA(g_sw_values[index], buf);
+}
+
+static int init_software_color(void)
+{
+    HMODULE mag = LoadLibraryA("magnification.dll");
+    if (!mag)
+        return 0;
+    pMagInit = (PFN_MagInit)(void (*)(void))GetProcAddress(mag, "MagInitialize");
+    pMagUninit = (PFN_MagUninit)(void (*)(void))GetProcAddress(mag, "MagUninitialize");
+    pMagSetFull = (PFN_MagSetFull)(void (*)(void))GetProcAddress(mag, "MagSetFullscreenColorEffect");
+    pMagGetFull = (PFN_MagGetFull)(void (*)(void))GetProcAddress(mag, "MagGetFullscreenColorEffect");
+    if (!pMagInit || !pMagUninit || !pMagSetFull)
+        return 0;
+    if (!pMagInit())
+        return 0;
+    mat_identity(&g_mag_base);
+    if (pMagGetFull) {
+        MAG_EFFECT current;
+        if (pMagGetFull(&current))
+            g_mag_base = current;
+    }
+    g_mag_ok = 1;
+    return 1;
+}
+
+static void shutdown_software_color(void)
+{
+    if (!g_mag_ok)
+        return;
+    pMagSetFull(&g_mag_base);
+    pMagUninit();
+    g_mag_ok = 0;
+}
+
+static int apply_software_color(int changed_index)
+{
+    MAG_EFFECT color, total;
+    if (!g_mag_ok)
+        return 0;
+    build_software_matrix(&color);
+    mat_mul(&g_mag_base, &color, &total);
+    if (!pMagSetFull(&total))
+        return 0;
+    if (changed_index >= 0 && changed_index < SW_COUNT) {
+        char value[16], msg[96];
+        save_sw_value(changed_index);
+        if (changed_index == SW_TEMP)
+            wsprintfA(value, "%d K", g_sw_vals[changed_index]);
+        else
+            wsprintfA(value, "%d", g_sw_vals[changed_index]);
+        wsprintfA(msg, "%s (software) = %s", sw_sliders[changed_index].label, value);
+        set_status(msg);
+    }
+    return 1;
 }
 
 static const char *kRunKey = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
@@ -1016,7 +1278,14 @@ static void remove_tray_icon(void)
 static void create_controls(HWND hwnd)
 {
     HINSTANCE inst = (HINSTANCE)GetWindowLongPtrA(hwnd, GWLP_HINSTANCE);
-    int y = 18;
+    int y = 36;
+
+    HWND head_mon = CreateWindowExA(0, "STATIC", "Monitor (hardware)", WS_CHILD | WS_VISIBLE,
+                                     S(28), S(14), S(220), S(18), hwnd,
+                                     (HMENU)(INT_PTR)ID_HEAD_MON, inst, NULL);
+    HWND head_drv = CreateWindowExA(0, "STATIC", "Driver (software)", WS_CHILD | WS_VISIBLE,
+                                     S(28), S(354), S(220), S(18), hwnd,
+                                     (HMENU)(INT_PTR)ID_HEAD_DRV, inst, NULL);
 
     for (int i = 0; i < SLIDER_COUNT; i++) {
         CreateWindowExA(0, "STATIC", sliders[i].label, WS_CHILD | WS_VISIBLE,
@@ -1029,7 +1298,7 @@ static void create_controls(HWND hwnd)
         g_trackbars[i] = CreateWindowExA(0, TRACKBAR_CLASSA, NULL,
                                          WS_CHILD | WS_VISIBLE | WS_TABSTOP | TBS_AUTOTICKS |
                                          TBS_HORZ | TBS_FIXEDLENGTH,
-                                         S(20), S(y + 22), S(380), S(30), hwnd,
+                                         S(20), S(y + 20), S(380), S(22), hwnd,
                                          (HMENU)(INT_PTR)sliders[i].id, inst, NULL);
         SendMessageA(g_trackbars[i], TBM_SETTHUMBLENGTH, S(20), 0);
         SendMessageA(g_trackbars[i], TBM_SETRANGE, TRUE, MAKELONG(0, 100));
@@ -1038,24 +1307,24 @@ static void create_controls(HWND hwnd)
         SendMessageA(g_trackbars[i], TBM_SETPAGESIZE, 0, 10);
         g_track_proc = subclass(g_trackbars[i], track_proc);
 
-        y += 56;
+        y += 42;
     }
 
     CreateWindowExA(0, "STATIC", "Color preset", WS_CHILD | WS_VISIBLE,
-                    S(28), S(330), S(130), S(20), hwnd, NULL, inst, NULL);
+                    S(28), S(260), S(130), S(20), hwnd, NULL, inst, NULL);
     HWND preset = CreateWindowExA(0, "COMBOBOX", NULL,
                                   WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_VSCROLL |
                                   CBS_DROPDOWNLIST | CBS_OWNERDRAWFIXED | CBS_HASSTRINGS,
-                                  S(172), S(324), S(220), S(220), hwnd, (HMENU)ID_PRESET, inst, NULL);
+                                  S(172), S(254), S(220), S(220), hwnd, (HMENU)ID_PRESET, inst, NULL);
     for (int i = 0; i < (int)(sizeof(presets) / sizeof(presets[0])); i++)
         SendMessageA(preset, CB_ADDSTRING, 0, (LPARAM)presets[i].name);
 
     CreateWindowExA(0, "STATIC", "Input", WS_CHILD | WS_VISIBLE,
-                    S(28), S(374), S(130), S(20), hwnd, NULL, inst, NULL);
+                    S(28), S(300), S(130), S(20), hwnd, NULL, inst, NULL);
     HWND input = CreateWindowExA(0, "COMBOBOX", NULL,
                                  WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_VSCROLL |
                                  CBS_DROPDOWNLIST | CBS_OWNERDRAWFIXED | CBS_HASSTRINGS,
-                                 S(172), S(368), S(220), S(220), hwnd, (HMENU)ID_INPUT, inst, NULL);
+                                 S(172), S(294), S(220), S(220), hwnd, (HMENU)ID_INPUT, inst, NULL);
     for (int i = 0; i < (int)(sizeof(inputs) / sizeof(inputs[0])); i++)
         SendMessageA(input, CB_ADDSTRING, 0, (LPARAM)inputs[i].name);
 
@@ -1067,24 +1336,60 @@ static void create_controls(HWND hwnd)
         g_combo_proc = subclass(combos[i], combo_proc);
     }
 
+    y = 384;
+    for (int i = 0; i < SW_COUNT; i++) {
+        CreateWindowExA(0, "STATIC", sw_sliders[i].label, WS_CHILD | WS_VISIBLE,
+                        S(28), S(y), S(200), S(20), hwnd, NULL, inst, NULL);
+        g_sw_values[i] = CreateWindowExA(0, "STATIC", "0",
+                                         WS_CHILD | WS_VISIBLE | SS_RIGHT,
+                                         S(332), S(y), S(60), S(20), hwnd, NULL, inst, NULL);
+        g_sw_trackbars[i] = CreateWindowExA(0, TRACKBAR_CLASSA, NULL,
+                                            WS_CHILD | WS_VISIBLE | WS_TABSTOP | TBS_AUTOTICKS |
+                                            TBS_HORZ | TBS_FIXEDLENGTH,
+                                            S(20), S(y + 20), S(380), S(22), hwnd,
+                                            (HMENU)(INT_PTR)sw_sliders[i].id, inst, NULL);
+        int range = sw_sliders[i].max - sw_sliders[i].min;
+        SendMessageA(g_sw_trackbars[i], TBM_SETTHUMBLENGTH, S(20), 0);
+        SendMessageA(g_sw_trackbars[i], TBM_SETRANGE, TRUE, MAKELONG(0, range));
+        SendMessageA(g_sw_trackbars[i], TBM_SETTICFREQ, 10, 0);
+        SendMessageA(g_sw_trackbars[i], TBM_SETLINESIZE, 0, sw_sliders[i].step);
+        SendMessageA(g_sw_trackbars[i], TBM_SETPAGESIZE, 0, range / 10 > 0 ? range / 10 : 1);
+        SendMessageA(g_sw_trackbars[i], TBM_SETPOS, TRUE, g_sw_vals[i] - sw_sliders[i].min);
+        update_sw_value_label(i, g_sw_vals[i]);
+        EnableWindow(g_sw_trackbars[i], g_mag_ok);
+        EnableWindow(g_sw_values[i], g_mag_ok);
+        g_track_proc = subclass(g_sw_trackbars[i], track_proc);
+
+        y += 42;
+    }
+
+    HWND reset_sw = CreateWindowExA(0, "BUTTON", "Reset",
+                                    WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
+                                    S(326), S(350), S(66), S(26), hwnd,
+                                    (HMENU)(INT_PTR)ID_SW_RESET, inst, NULL);
+    EnableWindow(reset_sw, g_mag_ok);
+    g_button_proc = subclass(reset_sw, button_proc);
+
     HWND startup = CreateWindowExA(0, "BUTTON", "Start on startup (minimized)",
                                    WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
-                                   S(28), S(426), S(320), S(28), hwnd,
+                                   S(28), S(616), S(320), S(26), hwnd,
                                    (HMENU)(INT_PTR)ID_STARTUP, inst, NULL);
     g_button_proc = subclass(startup, button_proc);
 
     HWND refresh = CreateWindowExA(0, "BUTTON", "Refresh",
                                    WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
-                                   S(288), S(466), S(120), S(32), hwnd, (HMENU)ID_REFRESH, inst, NULL);
+                                   S(280), S(646), S(120), S(26), hwnd, (HMENU)ID_REFRESH, inst, NULL);
     g_button_proc = subclass(refresh, button_proc);
 
     g_status = CreateWindowExA(0, "STATIC", "Starting...",
                                WS_CHILD | WS_VISIBLE | SS_LEFT,
-                               S(28), S(466), S(240), S(34), hwnd, (HMENU)ID_STATUS, inst, NULL);
+                               S(28), S(644), S(244), S(32), hwnd, (HMENU)ID_STATUS, inst, NULL);
 
     for (HWND child = GetWindow(hwnd, GW_CHILD); child; child = GetWindow(child, GW_HWNDNEXT))
         SendMessageA(child, WM_SETFONT, (WPARAM)g_font, TRUE);
     SendMessageA(g_status, WM_SETFONT, (WPARAM)g_font_small, TRUE);
+    SendMessageA(head_mon, WM_SETFONT, (WPARAM)g_font_small, TRUE);
+    SendMessageA(head_drv, WM_SETFONT, (WPARAM)g_font_small, TRUE);
 }
 
 static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
@@ -1113,6 +1418,14 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         g_popup = create_popup(hwnd);
         add_tray_icon(hwnd);
         refresh_all(hwnd);
+        if (!apply_software_color(-1)) {
+            for (int i = 0; i < SW_COUNT; i++) {
+                EnableWindow(g_sw_trackbars[i], FALSE);
+                EnableWindow(g_sw_values[i], FALSE);
+            }
+            EnableWindow(GetDlgItem(hwnd, ID_SW_RESET), FALSE);
+            set_status("Ready - driver color unavailable");
+        }
         return 0;
 
     case WM_SYSCOMMAND:
@@ -1129,7 +1442,27 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                 update_value_label(i, (int)SendMessageA(g_trackbars[i], TBM_GETPOS, 0, 0));
                 g_dirty[i] = 1;
                 SetTimer(hwnd, TIMER_APPLY, 120, NULL);
-                break;
+                return 0;
+            }
+        }
+        for (int i = 0; i < SW_COUNT; i++) {
+            if ((HWND)lp == g_sw_trackbars[i]) {
+                int pos = (int)SendMessageA(g_sw_trackbars[i], TBM_GETPOS, 0, 0);
+                int val = pos + sw_sliders[i].min;
+                int step = sw_sliders[i].step;
+                if (step > 1) {
+                    int snapped = ((val + step / 2) / step) * step;
+                    if (snapped != val) {
+                        val = snapped;
+                        SendMessageA(g_sw_trackbars[i], TBM_SETPOS, TRUE,
+                                     (LPARAM)(val - sw_sliders[i].min));
+                    }
+                }
+                g_sw_vals[i] = val;
+                update_sw_value_label(i, val);
+                g_sw_dirty[i] = 1;
+                SetTimer(hwnd, TIMER_APPLY, 120, NULL);
+                return 0;
             }
         }
         return 0;
@@ -1147,6 +1480,13 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                 if (g_dirty[i]) {
                     g_dirty[i] = 0;
                     apply_slider(i);
+                }
+            }
+            for (int i = 0; i < SW_COUNT; i++) {
+                if (g_sw_dirty[i]) {
+                    g_sw_dirty[i] = 0;
+                    if (!apply_software_color(i))
+                        set_status("Software color change failed");
                 }
             }
             sync_popup_from_main();
@@ -1169,6 +1509,20 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                 set_status("Could not update startup setting");
             }
             InvalidateRect(GetDlgItem(hwnd, ID_STARTUP), NULL, FALSE);
+            return 0;
+        }
+        if (id == ID_SW_RESET) {
+            for (int i = 0; i < SW_COUNT; i++) {
+                g_sw_vals[i] = sw_sliders[i].def;
+                SendMessageA(g_sw_trackbars[i], TBM_SETPOS, TRUE,
+                             (LPARAM)(g_sw_vals[i] - sw_sliders[i].min));
+                update_sw_value_label(i, g_sw_vals[i]);
+                save_sw_value(i);
+            }
+            if (apply_software_color(-1))
+                set_status("Software color reset");
+            else
+                set_status("Software color change failed");
             return 0;
         }
         if (id == ID_PRESET && code == CBN_SELCHANGE) {
@@ -1243,6 +1597,7 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         return 0;
 
     case WM_DESTROY:
+        shutdown_software_color();
         remove_tray_icon();
         if (g_popup) {
             DestroyWindow(g_popup);
@@ -1318,6 +1673,9 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmdline, int show)
         return 1;
     }
 
+    load_sw_values();
+    init_software_color();
+
     ensure_desktop_shortcut();
 
     char title[160];
@@ -1345,15 +1703,17 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmdline, int show)
 
     DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX |
                   WS_THICKFRAME | WS_CLIPCHILDREN;
-    RECT rc = { 0, 0, S(420), S(528) };
+    RECT rc = { 0, 0, S(420), S(690) };
     AdjustWindowRect(&rc, style, FALSE);
 
     HWND hwnd = CreateWindowExA(0, wc.lpszClassName, title, style,
                                 CW_USEDEFAULT, CW_USEDEFAULT,
                                 rc.right - rc.left, rc.bottom - rc.top,
                                 NULL, NULL, inst, NULL);
-    if (!hwnd)
+    if (!hwnd) {
+        shutdown_software_color();
         return 1;
+    }
 
     if (g_icon_big)
         SendMessageA(hwnd, WM_SETICON, ICON_BIG, (LPARAM)g_icon_big);
