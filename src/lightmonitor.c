@@ -11,6 +11,8 @@
 #include <windows.h>
 #include <commctrl.h>
 #include <shellapi.h>
+#include <shlobj.h>
+#include <objbase.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -1259,6 +1261,44 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     return DefWindowProcA(hwnd, msg, wp, lp);
 }
 
+static void ensure_desktop_shortcut(void)
+{
+    WCHAR desktop[MAX_PATH];
+    WCHAR exe[MAX_PATH];
+    WCHAR link[MAX_PATH];
+    WCHAR dir[MAX_PATH];
+    WCHAR *slash;
+    HRESULT hr;
+    IShellLinkW *sl = NULL;
+
+    if (!SHGetSpecialFolderPathW(NULL, desktop, CSIDL_DESKTOPDIRECTORY, FALSE))
+        return;
+    if (!GetModuleFileNameW(NULL, exe, MAX_PATH))
+        return;
+    wsprintfW(link, L"%s\\LightMonitor.lnk", desktop);
+    lstrcpynW(dir, exe, MAX_PATH);
+    slash = wcsrchr(dir, L'\\');
+    if (slash)
+        *slash = L'\0';
+
+    hr = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
+    if (SUCCEEDED(CoCreateInstance(&CLSID_ShellLink, NULL, CLSCTX_INPROC_SERVER,
+                                   &IID_IShellLinkW, (void **)&sl))) {
+        IPersistFile *pf = NULL;
+        sl->lpVtbl->SetPath(sl, exe);
+        sl->lpVtbl->SetWorkingDirectory(sl, dir);
+        sl->lpVtbl->SetIconLocation(sl, exe, 0);
+        sl->lpVtbl->SetDescription(sl, L"LightMonitor");
+        if (SUCCEEDED(sl->lpVtbl->QueryInterface(sl, &IID_IPersistFile, (void **)&pf))) {
+            pf->lpVtbl->Save(pf, link, TRUE);
+            pf->lpVtbl->Release(pf);
+        }
+        sl->lpVtbl->Release(sl);
+    }
+    if (SUCCEEDED(hr))
+        CoUninitialize();
+}
+
 int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmdline, int show)
 {
     (void)prev;
@@ -1284,6 +1324,8 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmdline, int show)
                     "LightMonitor", MB_ICONERROR | MB_OK);
         return 1;
     }
+
+    ensure_desktop_shortcut();
 
     char title[160];
     wsprintfA(title, "LightMonitor - %s", g_monitor_name);

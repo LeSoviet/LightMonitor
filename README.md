@@ -22,6 +22,7 @@ Download the latest portable build from [Releases](https://github.com/LeSoviet/L
 - Input source selection (`HDMI-1`, `VGA`).
 - Compact tray icon and popup with brightness and contrast controls.
 - Optional **Start on startup (minimized)** checkbox (per-user, no admin required).
+- Creates a **LightMonitor** shortcut on the desktop on launch (no admin required).
 - Portable single executable with a matching command-line tool.
 - Light and dark Windows 11-style UI.
 
@@ -35,10 +36,11 @@ Download the latest portable build from [Releases](https://github.com/LeSoviet/L
 
 Run `build\LightMonitor.exe`:
 
-1. Move a slider to change the setting on the physical monitor. Changes are applied automatically.
-2. Select a color preset or input source from the dropdowns.
-3. Check **Start on startup (minimized)** to launch LightMonitor hidden in the tray when you sign in.
-4. Close or minimize the window to keep it running in the system tray.
+1. On first launch, LightMonitor creates a desktop shortcut pointing to the current executable.
+2. Move a slider to change the setting on the physical monitor. Changes are applied automatically.
+3. Select a color preset or input source from the dropdowns.
+4. Check **Start on startup (minimized)** to launch LightMonitor hidden in the tray when you sign in.
+5. Close or minimize the window to keep it running in the system tray.
    - Double-click the tray icon to restore the main window.
    - Right-click the tray icon to open the compact popup or quit.
 
@@ -103,4 +105,5 @@ LightMonitor\
 
 - DDC/CI support varies between monitors and inputs. If a value does not answer, check that DDC/CI is enabled in the monitor's OSD.
 - The startup entry points to the current executable path. If the folder is moved, toggle the option off and on again to refresh the entry.
+- The desktop shortcut is refreshed on every launch to point to the current executable path, so moving the portable folder does not leave a broken shortcut.
 - The app is designed to stay small and portable: all state lives in the registry under the current user, and no background service is installed.
