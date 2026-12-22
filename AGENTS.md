@@ -13,7 +13,8 @@ LightMonitor is a tiny portable Win32 GUI + CLI for controlling physical monitor
 ## Architecture
 
 - `src\lightmonitor.c` - single-file Win32 GUI:
-  - DDC/CI layer loads `dxva2.dll` dynamically (`EnumMonitors`, `GetPhysicalMonitorsFromHMONITOR`, `GetVCPFeatureAndVCPFeatureReply`, `SetVCPFeature`).
+  - DDC/CI layer loads `dxva2.dll` dynamically (`EnumDisplayMonitors`, `GetPhysicalMonitorsFromHMONITOR`, `DestroyPhysicalMonitors`, `GetVCPFeatureAndVCPFeatureReply`, `SetVCPFeature`, `GetCapabilitiesStringLength`, `CapabilitiesRequestAndCapabilitiesReply`).
+  - Enumerates all physical monitors; the compact Monitor selector persists the selected monitor in `HKCU\Software\LightMonitor` (`Monitor`) and releases handles on switch/exit. Unsupported VCP controls are disabled from the capabilities string, with safe fallback when it is unavailable.
   - Custom owner-drawn Windows 11-style UI with brightness/contrast/RGB sliders, color preset and input combos, status text.
   - Tray icon + popup; startup checkbox writes `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\LightMonitor = "<current exe>" --minimized` and validates the current exe path.
   - Desktop shortcut `LightMonitor.lnk` is created/refreshed on every launch via `IShellLinkW` and `SHGetSpecialFolderPathW` (per-user, no admin).

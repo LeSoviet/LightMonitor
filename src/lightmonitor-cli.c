@@ -60,6 +60,9 @@ static PFN_CapsReply    pCapsReply;
 
 static HMONITOR hmonitors[MAX_PHYS_MONITORS];
 static int hmonitor_count;
+static DWORD batch_counts[MAX_PHYS_MONITORS];
+static int batch_offsets[MAX_PHYS_MONITORS];
+static int batch_total;
 
 typedef struct {
     const char *name;
@@ -107,8 +110,7 @@ static int load_api(void)
     pCapsLen      = (PFN_CapsLen)(void (*)(void))GetProcAddress(dxva, "GetCapabilitiesStringLength");
     pCapsReply    = (PFN_CapsReply)(void (*)(void))GetProcAddress(dxva, "CapabilitiesRequestAndCapabilitiesReply");
 
-    if (!pEnumMonitors || !pGetCount || !pGetPhys || !pDestroy ||
-        !pGetVcp || !pSetVcp || !pCapsLen || !pCapsReply)
+    if (!pEnumMonitors || !pGetCount || !pGetPhys || !pGetVcp || !pSetVcp)
         return 0;
 
     pEnumMonitors(NULL, NULL, collect_cb, 0);
@@ -118,6 +120,7 @@ static int load_api(void)
 static int get_monitors(PHYS_MON *out, int max)
 {
     int found = 0;
+    batch_total = 0;
     for (int i = 0; i < hmonitor_count && found < max; i++) {
         DWORD count = 0;
         if (!pGetCount(hmonitors[i], &count) || count == 0)
@@ -126,9 +129,22 @@ static int get_monitors(PHYS_MON *out, int max)
             count = (DWORD)(max - found);
         if (!pGetPhys(hmonitors[i], count, out + found))
             continue;
+        batch_counts[batch_total] = count;
+        batch_offsets[batch_total] = found;
+        batch_total++;
         found += (int)count;
     }
     return found;
+}
+
+static int release_monitors(PHYS_MON *out, int code)
+{
+    if (pDestroy) {
+        for (int i = 0; i < batch_total; i++)
+            pDestroy(batch_counts[i], out + batch_offsets[i]);
+    }
+    batch_total = 0;
+    return code;
 }
 
 static int vcp_get(HANDLE m, BYTE code, DWORD *cur, DWORD *max)
@@ -253,6 +269,10 @@ static void cmd_features(void)
 
 static void cmd_caps(const PHYS_MON *m)
 {
+    if (!pCapsLen || !pCapsReply) {
+        printf("capabilities request unavailable (dxva2.dll entry points missing)\n");
+        return;
+    }
     DWORD len = 0;
     if (!pCapsLen(m->handle, &len) || len == 0 || len > 8192) {
         printf("capabilities request failed (DDC/CI disabled or blocked)\n");
@@ -309,17 +329,17 @@ int main(int argc, char **argv)
     }
 
     if (argc == 1)
-        return cmd_show(&monitors[0]);
+        return release_monitors(monitors, cmd_show(&monitors[0]));
 
     const char *cmd = argv[1];
 
     if (!_stricmp(cmd, "help") || !_stricmp(cmd, "-h") || !_stricmp(cmd, "--help")) {
         usage();
-        return 0;
+        return release_monitors(monitors, 0);
     }
     if (!_stricmp(cmd, "features")) {
         cmd_features();
-        return 0;
+        return release_monitors(monitors, 0);
     }
     if (!_stricmp(cmd, "list")) {
         for (int i = 0; i < count; i++) {
@@ -327,11 +347,11 @@ int main(int argc, char **argv)
             WideCharToMultiByte(CP_UTF8, 0, monitors[i].desc, -1, name, sizeof(name), NULL, NULL);
             printf("%s\n", name);
         }
-        return 0;
+        return release_monitors(monitors, 0);
     }
     if (!_stricmp(cmd, "caps")) {
         cmd_caps(&monitors[0]);
-        return 0;
+        return release_monitors(monitors, 0);
     }
 
     int generic = (!_stricmp(cmd, "get") || !_stricmp(cmd, "set"));
@@ -340,17 +360,17 @@ int main(int argc, char **argv)
 
     if (!token || !resolve_feature(token, &code)) {
         fprintf(stderr, "unknown feature '%s' (try: monitor features)\n", token ? token : "");
-        return 1;
+        return release_monitors(monitors, 1);
     }
 
     if (generic && !_stricmp(cmd, "get")) {
         DWORD cur = 0, max = 0;
         if (!vcp_get(monitors[0].handle, code, &cur, &max)) {
             fprintf(stderr, "VCP 0x%02X did not answer\n", code);
-            return 2;
+            return release_monitors(monitors, 2);
         }
         printf("0x%02X = %lu (max %lu)\n", code, (unsigned long)cur, (unsigned long)max);
-        return 0;
+        return release_monitors(monitors, 0);
     }
 
     const char *value_token = generic ? (argc > 3 ? argv[3] : NULL) : (argc > 2 ? argv[2] : NULL);
@@ -359,11 +379,13 @@ int main(int argc, char **argv)
         DWORD cur = 0, max = 0;
         if (!vcp_get(monitors[0].handle, code, &cur, &max)) {
             fprintf(stderr, "VCP 0x%02X did not answer. Check DDC/CI in the monitor OSD.\n", code);
-            return 2;
+            return release_monitors(monitors, 2);
         }
         printf("%s = %lu (max %lu)\n", token, (unsigned long)cur, (unsigned long)max);
-        return 0;
+        return release_monitors(monitors, 0);
     }
 
-    return write_vcp(monitors[0].handle, code, value_token, token, lookup_continuous(code));
+    return release_monitors(monitors,
+                            write_vcp(monitors[0].handle, code, value_token, token,
+                                      lookup_continuous(code)));
 }

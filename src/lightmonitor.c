@@ -14,10 +14,13 @@
 #include <shlobj.h>
 #include <objbase.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#include <ctype.h>
 #include <math.h>
 
 #define MAX_PHYS_MONITORS 16
+#define MAX_DISPLAY_MONITORS 16
 #define DESC_LEN 128
 #define APP_ICON_ID 1
 
@@ -26,17 +29,29 @@ typedef struct {
     WCHAR  desc[DESC_LEN];
 } PHYS_MON;
 
+typedef struct {
+    HMONITOR hmon;
+    int      index;
+    char     name[DESC_LEN];
+} MON_INFO;
+
 typedef BOOL (WINAPI *PFN_EnumMonitors)(HDC, LPCRECT, MONITORENUMPROC, LPARAM);
 typedef BOOL (WINAPI *PFN_GetCount)(HMONITOR, LPDWORD);
 typedef BOOL (WINAPI *PFN_GetPhys)(HMONITOR, DWORD, PHYS_MON *);
+typedef BOOL (WINAPI *PFN_Destroy)(DWORD, PHYS_MON *);
 typedef BOOL (WINAPI *PFN_GetVcp)(HANDLE, BYTE, LPVOID, LPDWORD, LPDWORD);
 typedef BOOL (WINAPI *PFN_SetVcp)(HANDLE, BYTE, DWORD);
+typedef BOOL (WINAPI *PFN_CapsLen)(HANDLE, LPDWORD);
+typedef BOOL (WINAPI *PFN_CapsReply)(HANDLE, LPSTR, DWORD);
 
 static PFN_EnumMonitors pEnumMonitors;
 static PFN_GetCount     pGetCount;
 static PFN_GetPhys      pGetPhys;
+static PFN_Destroy      pDestroy;
 static PFN_GetVcp       pGetVcp;
 static PFN_SetVcp       pSetVcp;
+static PFN_CapsLen      pCapsLen;
+static PFN_CapsReply    pCapsReply;
 
 enum {
     ID_BRIGHT = 101,
@@ -50,6 +65,7 @@ enum {
     ID_QUIT,
     ID_CONFIG = 110,
     ID_STARTUP = 111,
+    ID_MONITOR = 112,
     ID_SW_TEMP = 120,
     ID_SW_BRIGHT,
     ID_SW_HUE,
@@ -90,8 +106,20 @@ static const struct { const char *name; DWORD value; } inputs[] = {
     { "HDMI-1", 17 }, { "VGA", 1 },
 };
 
+static const char    *kAppKey = "Software\\LightMonitor";
+static MON_INFO       g_mon_infos[MAX_DISPLAY_MONITORS];
+static int            g_mon_info_count;
+static int            g_selected_mon;
 static HANDLE         g_monitor;
-static int            g_found;
+static int            g_mon_ok;
+static PHYS_MON      *g_mon_array;
+static DWORD          g_mon_array_count;
+static int            g_ddc_ok;
+static int            g_caps_known;
+static BYTE           g_vcp_supported[256];
+static int            g_slider_supported[SLIDER_COUNT];
+static int            g_preset_supported;
+static int            g_input_supported;
 static char           g_monitor_name[DESC_LEN];
 static HWND           g_trackbars[SLIDER_COUNT];
 static HWND           g_values[SLIDER_COUNT];
@@ -464,9 +492,9 @@ static int ui_message(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, LRESULT *result
             if (canvas_begin(&c, dc, rc.right, rc.bottom, T.card))
                 canvas_end(&c, 0, 0);
         } else if (canvas_begin(&c, dc, rc.right, rc.bottom, T.bg)) {
-            boxed(&c, S(12), S(8), rc.right - S(12), S(334), S(8), T.card, T.border);
-            boxed(&c, S(12), S(342), rc.right - S(12), S(602), S(8), T.card, T.border);
-            boxed(&c, S(12), S(610), rc.right - S(12), rc.bottom - S(12), S(8), T.card, T.border);
+            boxed(&c, S(12), S(8), rc.right - S(12), S(378), S(8), T.card, T.border);
+            boxed(&c, S(12), S(386), rc.right - S(12), S(646), S(8), T.card, T.border);
+            boxed(&c, S(12), S(654), rc.right - S(12), rc.bottom - S(12), S(8), T.card, T.border);
             canvas_end(&c, 0, 0);
         }
         EndPaint(hwnd, &ps);
@@ -475,10 +503,11 @@ static int ui_message(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, LRESULT *result
     }
 
     case WM_CTLCOLORSTATIC: {
-        int status = GetDlgCtrlID((HWND)lp) == ID_STATUS ||
-                     GetDlgCtrlID((HWND)lp) == ID_HEAD_MON ||
-                     GetDlgCtrlID((HWND)lp) == ID_HEAD_DRV;
-        SetTextColor((HDC)wp, status ? T.text2 : T.text);
+        HWND ctl = (HWND)lp;
+        int status = GetDlgCtrlID(ctl) == ID_STATUS ||
+                     GetDlgCtrlID(ctl) == ID_HEAD_MON ||
+                     GetDlgCtrlID(ctl) == ID_HEAD_DRV;
+        SetTextColor((HDC)wp, (status || !IsWindowEnabled(ctl)) ? T.text2 : T.text);
         SetBkColor((HDC)wp, T.card);
         *result = (LRESULT)g_card_brush;
         return 1;
@@ -553,6 +582,7 @@ static int ui_message(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, LRESULT *result
     case WM_SETTINGCHANGE:
         load_theme();
         apply_window_theme(g_main);
+        dark_control(GetDlgItem(g_main, ID_MONITOR));
         dark_control(GetDlgItem(g_main, ID_PRESET));
         dark_control(GetDlgItem(g_main, ID_INPUT));
         RedrawWindow(hwnd, NULL, NULL, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN);
@@ -562,24 +592,176 @@ static int ui_message(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, LRESULT *result
     return 0;
 }
 
+static void caps_reset(void)
+{
+    g_caps_known = 0;
+    memset(g_vcp_supported, 0, sizeof(g_vcp_supported));
+    for (int i = 0; i < SLIDER_COUNT; i++)
+        g_slider_supported[i] = 1;
+    g_preset_supported = 1;
+    g_input_supported = 1;
+}
+
+/* Parses the vcp(...) list from an MCCS capabilities string. Malformed or
+   missing lists leave capabilities unknown, in which case all controls stay
+   enabled and DDC/CI failures are reported per control. */
+static void caps_parse(const char *s)
+{
+    if (!s)
+        return;
+    for (const char *p = s; *p; p++) {
+        if ((p[0] == 'v' || p[0] == 'V') &&
+            (p[1] == 'c' || p[1] == 'C') &&
+            (p[2] == 'p' || p[2] == 'P') && p[3] == '(') {
+            const char *q = p + 4;
+            int depth = 1, any = 0;
+            while (*q && depth > 0) {
+                while (*q == ' ' || *q == '\t' || *q == ',' || *q == '\r' || *q == '\n')
+                    q++;
+                if (*q == '(') {
+                    depth++;
+                    q++;
+                    continue;
+                }
+                if (*q == ')') {
+                    depth--;
+                    q++;
+                    continue;
+                }
+                if (!*q)
+                    break;
+                if (depth == 1 && isxdigit((unsigned char)*q)) {
+                    char *end = NULL;
+                    unsigned long v = strtoul(q, &end, 16);
+                    if (end > q) {
+                        if (v <= 255) {
+                            g_vcp_supported[v] = 1;
+                            any = 1;
+                        }
+                        q = end;
+                        continue;
+                    }
+                }
+                while (*q && *q != ' ' && *q != '\t' && *q != ',' && *q != '(' &&
+                       *q != ')' && *q != '\r' && *q != '\n')
+                    q++;
+            }
+            if (depth == 0 && any) {
+                g_caps_known = 1;
+                for (int i = 0; i < SLIDER_COUNT; i++)
+                    g_slider_supported[i] = g_vcp_supported[sliders[i].code] ? 1 : 0;
+                g_preset_supported = g_vcp_supported[0x14] ? 1 : 0;
+                g_input_supported = g_vcp_supported[0x60] ? 1 : 0;
+            }
+            return;
+        }
+    }
+}
+
+static void query_capabilities(void)
+{
+    caps_reset();
+    if (!g_mon_ok || !pCapsLen || !pCapsReply)
+        return;
+    DWORD len = 0;
+    if (!pCapsLen(g_monitor, &len) || len == 0 || len > 8192)
+        return;
+    char *buf = (char *)calloc(len + 1, 1);
+    if (!buf)
+        return;
+    if (pCapsReply(g_monitor, buf, len)) {
+        buf[len] = '\0';
+        caps_parse(buf);
+    }
+    free(buf);
+}
+
+static void release_monitor_handle(void)
+{
+    if (g_mon_array) {
+        if (pDestroy && g_mon_array_count > 0)
+            pDestroy(g_mon_array_count, g_mon_array);
+        free(g_mon_array);
+    }
+    g_mon_array = NULL;
+    g_mon_array_count = 0;
+    g_monitor = NULL;
+    g_mon_ok = 0;
+    g_ddc_ok = 0;
+    caps_reset();
+}
+
+static int open_monitor(int idx)
+{
+    release_monitor_handle();
+    if (idx < 0 || idx >= g_mon_info_count)
+        return 0;
+    lstrcpynA(g_monitor_name, g_mon_infos[idx].name, sizeof(g_monitor_name));
+
+    HMONITOR h = g_mon_infos[idx].hmon;
+    DWORD count = 0;
+    if (!pGetCount(h, &count) || count == 0)
+        return 0;
+    if (count > MAX_PHYS_MONITORS)
+        count = MAX_PHYS_MONITORS;
+    PHYS_MON *arr = (PHYS_MON *)calloc(count, sizeof(PHYS_MON));
+    if (!arr)
+        return 0;
+    if (!pGetPhys(h, count, arr)) {
+        free(arr);
+        return 0;
+    }
+
+    int local = g_mon_infos[idx].index;
+    if (local < 0 || local >= (int)count)
+        local = 0;
+    g_mon_array = arr;
+    g_mon_array_count = count;
+    g_monitor = arr[local].handle; /* may be 0 on some drivers and still work */
+    g_mon_ok = 1;
+    query_capabilities();
+    return 1;
+}
+
 static BOOL CALLBACK collect_monitor(HMONITOR h, HDC hdc, LPRECT rc, LPARAM data)
 {
     (void)hdc; (void)rc; (void)data;
+    if (g_mon_info_count >= MAX_DISPLAY_MONITORS)
+        return FALSE;
+
     DWORD count = 0;
     if (!pGetCount(h, &count) || count == 0)
         return TRUE;
-
-    PHYS_MON monitors[MAX_PHYS_MONITORS];
     if (count > MAX_PHYS_MONITORS)
         count = MAX_PHYS_MONITORS;
-    if (!pGetPhys(h, count, monitors))
-        return TRUE;
 
-    g_monitor = monitors[0].handle;
-    g_found = 1;
-    WideCharToMultiByte(CP_UTF8, 0, monitors[0].desc, -1,
-                        g_monitor_name, sizeof(g_monitor_name), NULL, NULL);
-    return FALSE; /* first monitor is enough */
+    PHYS_MON *arr = (PHYS_MON *)calloc(count, sizeof(PHYS_MON));
+    if (!arr)
+        return TRUE;
+    if (pGetPhys(h, count, arr)) {
+        for (DWORD i = 0; i < count && g_mon_info_count < MAX_DISPLAY_MONITORS; i++) {
+            MON_INFO *info = &g_mon_infos[g_mon_info_count];
+            info->hmon = h;
+            info->index = (int)i;
+            if (!WideCharToMultiByte(CP_UTF8, 0, arr[i].desc, -1,
+                                     info->name, sizeof(info->name), NULL, NULL) ||
+                !info->name[0])
+                wsprintfA(info->name, "Monitor %d", g_mon_info_count + 1);
+            g_mon_info_count++;
+        }
+    }
+    if (pDestroy)
+        pDestroy(count, arr);
+    free(arr);
+    return TRUE;
+}
+
+static int enumerate_monitors(void)
+{
+    g_mon_info_count = 0;
+    if (pEnumMonitors)
+        pEnumMonitors(NULL, NULL, collect_monitor, 0);
+    return g_mon_info_count;
 }
 
 static int load_api(void)
@@ -592,20 +774,54 @@ static int load_api(void)
     pEnumMonitors = (PFN_EnumMonitors)(void (*)(void))GetProcAddress(user, "EnumDisplayMonitors");
     pGetCount     = (PFN_GetCount)(void (*)(void))GetProcAddress(dxva, "GetNumberOfPhysicalMonitorsFromHMONITOR");
     pGetPhys      = (PFN_GetPhys)(void (*)(void))GetProcAddress(dxva, "GetPhysicalMonitorsFromHMONITOR");
+    pDestroy      = (PFN_Destroy)(void (*)(void))GetProcAddress(dxva, "DestroyPhysicalMonitors");
     pGetVcp       = (PFN_GetVcp)(void (*)(void))GetProcAddress(dxva, "GetVCPFeatureAndVCPFeatureReply");
     pSetVcp       = (PFN_SetVcp)(void (*)(void))GetProcAddress(dxva, "SetVCPFeature");
+    pCapsLen      = (PFN_CapsLen)(void (*)(void))GetProcAddress(dxva, "GetCapabilitiesStringLength");
+    pCapsReply    = (PFN_CapsReply)(void (*)(void))GetProcAddress(dxva, "CapabilitiesRequestAndCapabilitiesReply");
 
-    if (!pEnumMonitors || !pGetCount || !pGetPhys || !pGetVcp || !pSetVcp)
-        return 0;
+    return pEnumMonitors && pGetCount && pGetPhys && pGetVcp && pSetVcp;
+}
 
-    pEnumMonitors(NULL, NULL, collect_monitor, 0);
-    /* The physical monitor handle is 0 on some drivers (AMD here) and still
-       works, so presence is tracked with a flag instead of the handle value. */
-    return g_found;
+static void load_saved_monitor(int *index)
+{
+    *index = 0;
+    char buf[DESC_LEN];
+    DWORD size = sizeof(buf);
+    if (RegGetValueA(HKEY_CURRENT_USER, kAppKey, "Monitor",
+                     RRF_RT_REG_SZ, NULL, buf, &size) != ERROR_SUCCESS)
+        return;
+    buf[sizeof(buf) - 1] = '\0';
+    for (int i = 0; i < g_mon_info_count; i++) {
+        if (lstrcmpiA(g_mon_infos[i].name, buf) == 0) {
+            *index = i;
+            return;
+        }
+    }
+}
+
+static void save_selected_monitor(void)
+{
+    if (g_selected_mon < 0 || g_selected_mon >= g_mon_info_count)
+        return;
+    HKEY key = NULL;
+    if (RegCreateKeyExA(HKEY_CURRENT_USER, kAppKey, 0, NULL, 0, KEY_SET_VALUE, NULL,
+                        &key, NULL) != ERROR_SUCCESS)
+        return;
+    const char *name = g_mon_infos[g_selected_mon].name;
+    RegSetValueExA(key, "Monitor", 0, REG_SZ, (const BYTE *)name,
+                   (DWORD)(lstrlenA(name) + 1));
+    RegCloseKey(key);
 }
 
 static int vcp_get(BYTE code, DWORD *cur, DWORD *max)
 {
+    if (!g_mon_ok) {
+        if (cur) *cur = 0;
+        if (max) *max = 0;
+        return 0;
+    }
+
     DWORD value = 0, limit = 0;
     int ok = 0;
 
@@ -622,6 +838,8 @@ static int vcp_get(BYTE code, DWORD *cur, DWORD *max)
 
 static int vcp_set(BYTE code, DWORD value)
 {
+    if (!g_mon_ok)
+        return 0;
     return pSetVcp(g_monitor, code, value) ? 1 : 0;
 }
 
@@ -649,7 +867,6 @@ static const SW_SLIDER sw_sliders[SW_COUNT] = {
     { ID_SW_SAT,      "Saturation",            0,   200,  100,   70,  1 },
 };
 
-static const char *kAppKey = "Software\\LightMonitor";
 static const char *kSwValueNames[SW_COUNT] = {
     "ColorTemp", "Brightness", "Hue", "Contrast", "Saturation",
 };
@@ -828,6 +1045,8 @@ static void update_sw_value_label(int index, int value)
     SetWindowTextA(g_sw_values[index], buf);
 }
 
+/* Magnification API color matrix: affects the entire desktop (not per
+   monitor) and is not HDR-aware. SetDeviceGammaRamp is intentionally not used. */
 static int init_software_color(void)
 {
     HMODULE mag = LoadLibraryA("magnification.dll");
@@ -948,11 +1167,43 @@ static int startup_set_enabled(int enable)
 static void update_gain_state(HWND hwnd);
 static void sync_popup_from_main(void);
 
+static int any_unsupported(void)
+{
+    if (!g_caps_known)
+        return 0;
+    for (int i = 0; i < SLIDER_COUNT; i++)
+        if (!g_slider_supported[i])
+            return 1;
+    return !g_preset_supported || !g_input_supported;
+}
+
 static void refresh_all(HWND hwnd)
 {
-    int failures = 0;
+    int tested = 0, failures = 0;
+    HWND preset_combo = GetDlgItem(hwnd, ID_PRESET);
+    HWND input_combo = GetDlgItem(hwnd, ID_INPUT);
+
+    if (!g_mon_ok) {
+        for (int i = 0; i < SLIDER_COUNT; i++) {
+            SendMessageA(g_trackbars[i], TBM_SETPOS, TRUE, 0);
+            SetWindowTextA(g_values[i], "--");
+        }
+        SendMessageA(preset_combo, CB_SETCURSEL, (WPARAM)-1, 0);
+        SendMessageA(input_combo, CB_SETCURSEL, (WPARAM)-1, 0);
+        g_ddc_ok = 0;
+        update_gain_state(hwnd);
+        sync_popup_from_main();
+        set_status("Monitor could not be opened - select another monitor");
+        return;
+    }
 
     for (int i = 0; i < SLIDER_COUNT; i++) {
+        if (!g_slider_supported[i]) {
+            SendMessageA(g_trackbars[i], TBM_SETPOS, TRUE, 0);
+            SetWindowTextA(g_values[i], "--");
+            continue;
+        }
+        tested++;
         DWORD cur = 0;
         if (vcp_get(sliders[i].code, &cur, NULL)) {
             SendMessageA(g_trackbars[i], TBM_SETPOS, TRUE, (LPARAM)cur);
@@ -961,29 +1212,49 @@ static void refresh_all(HWND hwnd)
             SetWindowTextA(g_values[i], buf);
         } else {
             failures++;
+            SetWindowTextA(g_values[i], "--");
         }
     }
 
-    DWORD preset = 0, input = 0;
-    if (vcp_get(0x14, &preset, NULL)) {
-        for (int i = 0; i < (int)(sizeof(presets) / sizeof(presets[0])); i++)
-            if (presets[i].value == preset)
-                SendMessageA(GetDlgItem(hwnd, ID_PRESET), CB_SETCURSEL, i, 0);
+    if (!g_preset_supported) {
+        SendMessageA(preset_combo, CB_SETCURSEL, (WPARAM)-1, 0);
     } else {
-        failures++;
-    }
-    if (vcp_get(0x60, &input, NULL)) {
-        for (int i = 0; i < (int)(sizeof(inputs) / sizeof(inputs[0])); i++)
-            if (inputs[i].value == input)
-                SendMessageA(GetDlgItem(hwnd, ID_INPUT), CB_SETCURSEL, i, 0);
-    } else {
-        failures++;
+        tested++;
+        DWORD preset = 0;
+        if (vcp_get(0x14, &preset, NULL)) {
+            for (int i = 0; i < (int)(sizeof(presets) / sizeof(presets[0])); i++)
+                if (presets[i].value == preset)
+                    SendMessageA(preset_combo, CB_SETCURSEL, i, 0);
+        } else {
+            failures++;
+            SendMessageA(preset_combo, CB_SETCURSEL, (WPARAM)-1, 0);
+        }
     }
 
-    if (failures == 0)
-        set_status("Ready");
-    else
+    if (!g_input_supported) {
+        SendMessageA(input_combo, CB_SETCURSEL, (WPARAM)-1, 0);
+    } else {
+        tested++;
+        DWORD input = 0;
+        if (vcp_get(0x60, &input, NULL)) {
+            for (int i = 0; i < (int)(sizeof(inputs) / sizeof(inputs[0])); i++)
+                if (inputs[i].value == input)
+                    SendMessageA(input_combo, CB_SETCURSEL, i, 0);
+        } else {
+            failures++;
+            SendMessageA(input_combo, CB_SETCURSEL, (WPARAM)-1, 0);
+        }
+    }
+
+    g_ddc_ok = !(tested > 0 && failures == tested);
+    if (!g_ddc_ok)
+        set_status("No DDC/CI response from this monitor - check DDC/CI in the OSD");
+    else if (failures > 0)
         set_status("Some values did not answer - check DDC/CI in the monitor OSD");
+    else if (any_unsupported())
+        set_status("Ready - unsupported controls are disabled");
+    else
+        set_status("Ready");
 
     update_gain_state(hwnd);
     sync_popup_from_main();
@@ -997,27 +1268,44 @@ static void update_value_label(int index, int value)
 }
 
 /* RGB gains are the User-preset registers: the fixed presets use their own
-   firmware white point and ignore them, so grey them out when not in User. */
+   firmware white point and ignore them, so grey them out when not in User.
+   Controls not advertised in the capabilities string are disabled too. */
 static void update_gain_state(HWND hwnd)
 {
     int sel = (int)SendMessageA(GetDlgItem(hwnd, ID_PRESET), CB_GETCURSEL, 0, 0);
     int user_mode = (sel >= 0 && presets[sel].value == 0x0B);
+    int base = g_mon_ok && g_ddc_ok;
 
-    for (int i = 2; i < SLIDER_COUNT; i++) {
-        EnableWindow(g_trackbars[i], user_mode);
-        EnableWindow(g_values[i], user_mode);
+    for (int i = 0; i < SLIDER_COUNT; i++) {
+        int on = base && g_slider_supported[i];
+        if (i >= 2)
+            on = on && user_mode;
+        EnableWindow(g_trackbars[i], on);
+        EnableWindow(g_values[i], on);
+        if (i < POPUP_COUNT && g_popup_track[i])
+            EnableWindow(g_popup_track[i], on);
     }
+    HWND preset = GetDlgItem(hwnd, ID_PRESET);
+    HWND input = GetDlgItem(hwnd, ID_INPUT);
+    if (preset)
+        EnableWindow(preset, base && g_preset_supported);
+    if (input)
+        EnableWindow(input, base && g_input_supported);
 }
 
 static void apply_slider(int index)
 {
+    if (!g_mon_ok || !g_ddc_ok || !g_slider_supported[index]) {
+        set_status("Control not supported by this monitor");
+        return;
+    }
     int value = (int)SendMessageA(g_trackbars[index], TBM_GETPOS, 0, 0);
     char buf[96];
 
     if (vcp_set(sliders[index].code, (DWORD)value))
         wsprintfA(buf, "%s = %d", sliders[index].label, value);
     else
-        wsprintfA(buf, "%s failed", sliders[index].label);
+        wsprintfA(buf, "%s failed - check DDC/CI", sliders[index].label);
     set_status(buf);
 }
 
@@ -1035,7 +1323,10 @@ static void sync_popup_from_main(void)
     for (int i = 0; i < POPUP_COUNT; i++) {
         int pos = (int)SendMessageA(g_trackbars[i], TBM_GETPOS, 0, 0);
         SendMessageA(g_popup_track[i], TBM_SETPOS, TRUE, (LPARAM)pos);
-        update_popup_label(i, pos);
+        if (g_mon_ok && g_ddc_ok && g_slider_supported[i])
+            update_popup_label(i, pos);
+        else
+            SetWindowTextA(g_popup_value[i], "--");
     }
 }
 
@@ -1083,6 +1374,11 @@ static void show_popup(void)
         return;
 
     for (int i = 0; i < POPUP_COUNT; i++) {
+        if (!g_mon_ok || !g_ddc_ok || !g_slider_supported[i]) {
+            SendMessageA(g_popup_track[i], TBM_SETPOS, TRUE, 0);
+            SetWindowTextA(g_popup_value[i], "--");
+            continue;
+        }
         DWORD cur = 0;
         if (vcp_get(sliders[i].code, &cur, NULL)) {
             int v = cur > 100 ? 100 : (int)cur;
@@ -1224,13 +1520,17 @@ static LRESULT CALLBACK popup_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                     int value;
                     char buf[96];
                     g_popup_dirty[i] = 0;
+                    if (!g_mon_ok || !g_ddc_ok || !g_slider_supported[i]) {
+                        set_status("Control not supported by this monitor");
+                        continue;
+                    }
                     value = (int)SendMessageA(g_popup_track[i], TBM_GETPOS, 0, 0);
                     if (vcp_set(sliders[i].code, (DWORD)value)) {
                         SendMessageA(g_trackbars[i], TBM_SETPOS, TRUE, (LPARAM)value);
                         update_value_label(i, value);
                         wsprintfA(buf, "%s = %d", sliders[i].label, value);
                     } else {
-                        wsprintfA(buf, "%s failed", sliders[i].label);
+                        wsprintfA(buf, "%s failed - check DDC/CI", sliders[i].label);
                     }
                     set_status(buf);
                 }
@@ -1326,14 +1626,26 @@ static void remove_tray_icon(void)
 static void create_controls(HWND hwnd)
 {
     HINSTANCE inst = (HINSTANCE)GetWindowLongPtrA(hwnd, GWLP_HINSTANCE);
-    int y = 36;
+    int y = 80;
 
     HWND head_mon = CreateWindowExA(0, "STATIC", "Monitor (hardware)", WS_CHILD | WS_VISIBLE,
                                      S(28), S(14), S(220), S(18), hwnd,
                                      (HMENU)(INT_PTR)ID_HEAD_MON, inst, NULL);
     HWND head_drv = CreateWindowExA(0, "STATIC", "Driver (software)", WS_CHILD | WS_VISIBLE,
-                                     S(28), S(354), S(220), S(18), hwnd,
+                                     S(28), S(398), S(220), S(18), hwnd,
                                      (HMENU)(INT_PTR)ID_HEAD_DRV, inst, NULL);
+
+    CreateWindowExA(0, "STATIC", "Monitor", WS_CHILD | WS_VISIBLE,
+                    S(28), S(46), S(130), S(20), hwnd, NULL, inst, NULL);
+    HWND monitor = CreateWindowExA(0, "COMBOBOX", NULL,
+                                   WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_VSCROLL |
+                                   CBS_DROPDOWNLIST | CBS_OWNERDRAWFIXED | CBS_HASSTRINGS,
+                                   S(172), S(40), S(220), S(220), hwnd,
+                                   (HMENU)(INT_PTR)ID_MONITOR, inst, NULL);
+    for (int i = 0; i < g_mon_info_count; i++)
+        SendMessageA(monitor, CB_ADDSTRING, 0, (LPARAM)g_mon_infos[i].name);
+    if (g_selected_mon >= 0 && g_selected_mon < g_mon_info_count)
+        SendMessageA(monitor, CB_SETCURSEL, g_selected_mon, 0);
 
     for (int i = 0; i < SLIDER_COUNT; i++) {
         CreateWindowExA(0, "STATIC", sliders[i].label, WS_CHILD | WS_VISIBLE,
@@ -1359,32 +1671,32 @@ static void create_controls(HWND hwnd)
     }
 
     CreateWindowExA(0, "STATIC", "Color preset", WS_CHILD | WS_VISIBLE,
-                    S(28), S(260), S(130), S(20), hwnd, NULL, inst, NULL);
+                    S(28), S(304), S(130), S(20), hwnd, NULL, inst, NULL);
     HWND preset = CreateWindowExA(0, "COMBOBOX", NULL,
                                   WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_VSCROLL |
                                   CBS_DROPDOWNLIST | CBS_OWNERDRAWFIXED | CBS_HASSTRINGS,
-                                  S(172), S(254), S(220), S(220), hwnd, (HMENU)ID_PRESET, inst, NULL);
+                                  S(172), S(298), S(220), S(220), hwnd, (HMENU)ID_PRESET, inst, NULL);
     for (int i = 0; i < (int)(sizeof(presets) / sizeof(presets[0])); i++)
         SendMessageA(preset, CB_ADDSTRING, 0, (LPARAM)presets[i].name);
 
     CreateWindowExA(0, "STATIC", "Input", WS_CHILD | WS_VISIBLE,
-                    S(28), S(300), S(130), S(20), hwnd, NULL, inst, NULL);
+                    S(28), S(344), S(130), S(20), hwnd, NULL, inst, NULL);
     HWND input = CreateWindowExA(0, "COMBOBOX", NULL,
                                  WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_VSCROLL |
                                  CBS_DROPDOWNLIST | CBS_OWNERDRAWFIXED | CBS_HASSTRINGS,
-                                 S(172), S(294), S(220), S(220), hwnd, (HMENU)ID_INPUT, inst, NULL);
+                                 S(172), S(338), S(220), S(220), hwnd, (HMENU)ID_INPUT, inst, NULL);
     for (int i = 0; i < (int)(sizeof(inputs) / sizeof(inputs[0])); i++)
         SendMessageA(input, CB_ADDSTRING, 0, (LPARAM)inputs[i].name);
 
-    HWND combos[2] = { preset, input };
-    for (int i = 0; i < 2; i++) {
+    HWND combos[3] = { monitor, preset, input };
+    for (int i = 0; i < 3; i++) {
         SendMessageA(combos[i], CB_SETITEMHEIGHT, (WPARAM)-1, S(26));
         SendMessageA(combos[i], CB_SETITEMHEIGHT, 0, S(32));
         dark_control(combos[i]);
         g_combo_proc = subclass(combos[i], combo_proc);
     }
 
-    y = 384;
+    y = 428;
     for (int i = 0; i < SW_COUNT; i++) {
         CreateWindowExA(0, "STATIC", sw_sliders[i].label, WS_CHILD | WS_VISIBLE,
                         S(28), S(y), S(200), S(20), hwnd, NULL, inst, NULL);
@@ -1413,25 +1725,25 @@ static void create_controls(HWND hwnd)
 
     HWND reset_sw = CreateWindowExA(0, "BUTTON", "Reset",
                                     WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
-                                    S(326), S(350), S(66), S(26), hwnd,
+                                    S(326), S(394), S(66), S(26), hwnd,
                                     (HMENU)(INT_PTR)ID_SW_RESET, inst, NULL);
     EnableWindow(reset_sw, g_mag_ok);
     g_button_proc = subclass(reset_sw, button_proc);
 
     HWND startup = CreateWindowExA(0, "BUTTON", "Start on startup (minimized)",
                                    WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
-                                   S(28), S(616), S(320), S(26), hwnd,
+                                   S(28), S(660), S(320), S(26), hwnd,
                                    (HMENU)(INT_PTR)ID_STARTUP, inst, NULL);
     g_button_proc = subclass(startup, button_proc);
 
     HWND refresh = CreateWindowExA(0, "BUTTON", "Refresh",
                                    WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
-                                   S(280), S(646), S(120), S(26), hwnd, (HMENU)ID_REFRESH, inst, NULL);
+                                   S(280), S(690), S(120), S(26), hwnd, (HMENU)ID_REFRESH, inst, NULL);
     g_button_proc = subclass(refresh, button_proc);
 
     g_status = CreateWindowExA(0, "STATIC", "Starting...",
                                WS_CHILD | WS_VISIBLE | SS_LEFT,
-                               S(28), S(644), S(244), S(32), hwnd, (HMENU)ID_STATUS, inst, NULL);
+                               S(28), S(688), S(244), S(32), hwnd, (HMENU)ID_STATUS, inst, NULL);
 
     for (HWND child = GetWindow(hwnd, GW_CHILD); child; child = GetWindow(child, GW_HWNDNEXT))
         SendMessageA(child, WM_SETFONT, (WPARAM)g_font, TRUE);
@@ -1472,7 +1784,8 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                 EnableWindow(g_sw_values[i], FALSE);
             }
             EnableWindow(GetDlgItem(hwnd, ID_SW_RESET), FALSE);
-            set_status("Ready - driver color unavailable");
+            if (g_mon_ok && g_ddc_ok)
+                set_status("Ready - driver color unavailable");
         }
         return 0;
 
@@ -1545,6 +1858,27 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         int id = LOWORD(wp);
         int code = HIWORD(wp);
 
+        if (id == ID_MONITOR && code == CBN_SELCHANGE) {
+            int sel = (int)SendMessageA(GetDlgItem(hwnd, ID_MONITOR), CB_GETCURSEL, 0, 0);
+            if (sel >= 0 && sel < g_mon_info_count) {
+                KillTimer(hwnd, TIMER_APPLY);
+                if (g_popup)
+                    KillTimer(g_popup, TIMER_POPUP_APPLY);
+                for (int i = 0; i < SLIDER_COUNT; i++)
+                    g_dirty[i] = 0;
+                for (int i = 0; i < POPUP_COUNT; i++)
+                    g_popup_dirty[i] = 0;
+                g_selected_mon = sel;
+                save_selected_monitor();
+                open_monitor(sel);
+                char title[160];
+                wsprintfA(title, "LightMonitor - %s",
+                          g_monitor_name[0] ? g_monitor_name : "Monitor");
+                SetWindowTextA(hwnd, title);
+                refresh_all(hwnd);
+            }
+            return 0;
+        }
         if (id == ID_REFRESH) {
             refresh_all(hwnd);
             return 0;
@@ -1575,6 +1909,10 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         }
         if (id == ID_PRESET && code == CBN_SELCHANGE) {
             int sel = (int)SendMessageA(GetDlgItem(hwnd, ID_PRESET), CB_GETCURSEL, 0, 0);
+            if (!g_mon_ok || !g_ddc_ok || !g_preset_supported) {
+                set_status("Color preset is not supported by this monitor");
+                return 0;
+            }
             if (sel >= 0 && sel < (int)(sizeof(presets) / sizeof(presets[0]))) {
                 char buf[128];
                 if (vcp_set(0x14, presets[sel].value)) {
@@ -1585,7 +1923,7 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                     else
                         wsprintfA(buf, "Color preset = %s - RGB gains only apply in User 1", presets[sel].name);
                 } else {
-                    wsprintfA(buf, "Color preset change failed");
+                    wsprintfA(buf, "Color preset change failed - check DDC/CI");
                 }
                 set_status(buf);
             }
@@ -1593,12 +1931,16 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         }
         if (id == ID_INPUT && code == CBN_SELCHANGE) {
             int sel = (int)SendMessageA(GetDlgItem(hwnd, ID_INPUT), CB_GETCURSEL, 0, 0);
+            if (!g_mon_ok || !g_ddc_ok || !g_input_supported) {
+                set_status("Input source is not supported by this monitor");
+                return 0;
+            }
             if (sel >= 0 && sel < (int)(sizeof(inputs) / sizeof(inputs[0]))) {
                 char buf[96];
                 if (vcp_set(0x60, inputs[sel].value))
                     wsprintfA(buf, "Input = %s", inputs[sel].name);
                 else
-                    wsprintfA(buf, "Input change failed");
+                    wsprintfA(buf, "Input change failed - check DDC/CI");
                 set_status(buf);
             }
             return 0;
@@ -1645,6 +1987,7 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         return 0;
 
     case WM_DESTROY:
+        release_monitor_handle();
         shutdown_software_color();
         remove_tray_icon();
         if (g_popup) {
@@ -1715,10 +2058,23 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmdline, int show)
 
     if (!load_api()) {
         MessageBoxA(NULL,
-                    "No monitor answered over DDC/CI.\n\n"
-                    "Check System > DDC/CI = On in the monitor OSD menu.",
+                    "Could not load the DDC/CI interface from dxva2.dll.\n\n"
+                    "LightMonitor requires Windows 10 or Windows 11 x64.",
                     "LightMonitor", MB_ICONERROR | MB_OK);
         return 1;
+    }
+    if (enumerate_monitors() == 0) {
+        MessageBoxA(NULL,
+                    "No physical monitors found.\n\n"
+                    "Check the display connection and System > DDC/CI = On "
+                    "in the monitor OSD menu.",
+                    "LightMonitor", MB_ICONERROR | MB_OK);
+        return 1;
+    }
+    load_saved_monitor(&g_selected_mon);
+    if (!open_monitor(g_selected_mon) && g_selected_mon != 0) {
+        g_selected_mon = 0;
+        open_monitor(0);
     }
 
     load_sw_values();
@@ -1727,7 +2083,8 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmdline, int show)
     ensure_desktop_shortcut();
 
     char title[160];
-    wsprintfA(title, "LightMonitor - %s", g_monitor_name);
+    wsprintfA(title, "LightMonitor - %s",
+              g_monitor_name[0] ? g_monitor_name : "Monitor");
 
     g_msg_taskbar_created = RegisterWindowMessageA("TaskbarCreated");
 
@@ -1751,7 +2108,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmdline, int show)
 
     DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX |
                   WS_THICKFRAME | WS_CLIPCHILDREN;
-    RECT rc = { 0, 0, S(420), S(690) };
+    RECT rc = { 0, 0, S(420), S(734) };
     AdjustWindowRect(&rc, style, FALSE);
 
     HWND hwnd = CreateWindowExA(0, wc.lpszClassName, title, style,
@@ -1759,6 +2116,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmdline, int show)
                                 rc.right - rc.left, rc.bottom - rc.top,
                                 NULL, NULL, inst, NULL);
     if (!hwnd) {
+        release_monitor_handle();
         shutdown_software_color();
         return 1;
     }
