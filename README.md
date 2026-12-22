@@ -15,34 +15,53 @@ Download the latest portable build from [Releases](https://github.com/LeSoviet/L
 ## Features
 
 - **Monitor (hardware)** section over DDC/CI:
+  - Compact **Monitor** selector listing every physical monitor on the system; the selected monitor is saved per user under `HKCU\Software\LightMonitor` and its values and controls are re-read when you switch.
+  - Capabilities discovery from the monitor's MCCS capabilities string: controls the monitor does not advertise are disabled instead of failing silently.
   - Brightness and contrast sliders with live updates.
-  - RGB gain controls (available while the monitor is in the **User 1** color preset).
-  - Color preset selection (`6500 K`, `7500 K`, `9300 K`, `User 1`).
-  - Input source selection (`HDMI-1`, `VGA`).
+  - RGB gain controls (enabled when the monitor advertises them and the color preset is **User 1**).
+  - Color preset selection (`6500 K`, `7500 K`, `9300 K`, `User 1`) and input source selection (`HDMI-1`, `VGA`) when supported by the monitor.
 - **Driver (software)** section applied to the desktop color pipeline, with no DDC/CI:
   - Color temperature (`4000-10000 K`), brightness (`-100` to `100`), hue (`-30` to `30`), contrast (`0-200`) and saturation (`0-200`), with a **Reset** button.
   - Values are saved per user and applied while LightMonitor is running; the previous fullscreen color effect is restored on exit.
+  - Affects the entire desktop (all monitors), not just the selected monitor, and is not HDR-aware.
 - Tray icon: left-click shows a Windows notification with hardware brightness/contrast and software saturation; the compact popup (brightness and contrast) is available from the tray menu.
 - Optional **Start on startup (minimized)** checkbox (per-user, no admin required).
 - Creates a **LightMonitor** shortcut on the desktop on launch (no admin required).
 - Portable single executable with a matching command-line tool.
 - Light and dark Windows 11-style UI.
 
-## Requirements
+## Compatibility and support
 
-- Windows 10 or Windows 11 (x64).
-- A monitor with **DDC/CI** enabled in its own OSD menu.
-- No additional runtime dependencies. `dxva2.dll` is loaded dynamically from Windows.
+| Area | Support | Notes |
+|---|---|---|
+| Windows | Windows 10 22H2, Windows 11 | x64 builds only; no 32-bit or ARM64 binaries |
+| Monitor link | DDC/CI (VESA MCCS) over DisplayPort, HDMI, DVI-D, VGA | DDC/CI must be enabled in the monitor OSD menu |
+| Multi-monitor | All display and physical monitors enumerated | Select the active monitor in the **Monitor** dropdown; selection is persisted per user |
+| Capabilities | MCCS capabilities string (`GetCapabilitiesStringLength` / `CapabilitiesRequestAndCapabilitiesReply`) | Unsupported controls are disabled. If the string is missing or malformed, controls stay enabled and failures are shown in the status line |
+| Hardware controls | Brightness `0x10`, contrast `0x12`, RGB gains `0x16`/`0x18`/`0x1A`, color preset `0x14`, input `0x60` | Guarded by advertised capabilities and DDC/CI replies; RGB gains only apply in the **User 1** preset |
+| Software color | Whole desktop via `MagSetFullscreenColorEffect` | Not per monitor and not HDR-aware; restored on exit |
+| GPU drivers | AMD, NVIDIA, Intel display drivers | DDC/CI behavior varies by driver, port and adapter |
+| Privileges | Standard user, portable | No installer, service, driver or admin rights |
+
+## Limitations
+
+- **DDC/CI must be enabled in the monitor OSD.** Many monitors ship with it disabled, and some inputs or modes turn it off.
+- **Internal laptop panels, docking stations, KVM switches and some adapters or converters** may not expose DDC/CI. Those monitors stay selectable, but reads and writes fail with a clear status message while other monitors remain usable.
+- **Capabilities vary by monitor.** Not every monitor supports brightness, contrast, RGB gains, color presets or input selection. LightMonitor disables controls the monitor does not advertise; some monitors report incomplete or missing capabilities strings, in which case controls remain enabled and failures are reported in the status line.
+- **GPU driver quirks.** AMD, NVIDIA and Intel drivers may expose different monitor handles or block DDC/CI on certain ports, and driver updates can change behavior. Some AMD drivers return a physical-monitor handle of 0, which LightMonitor handles.
+- **Software color is whole-desktop and HDR-unaware.** `MagSetFullscreenColorEffect` applies a color matrix to the entire desktop (all monitors, not per monitor) and does not account for HDR output. It is not a per-monitor calibration and does not use `SetDeviceGammaRamp`. If the Magnification API is unavailable, the Driver (software) section is disabled.
+- **x64 only.** Release binaries are built for 64-bit Windows; there is no 32-bit or ARM64 build.
 
 ## Usage
 
 Run `build\LightMonitor.exe`:
 
 1. On first launch, LightMonitor creates a desktop shortcut pointing to the current executable.
-2. Move a slider to change the setting on the physical monitor. Changes are applied automatically.
-3. Select a color preset or input source from the dropdowns.
-4. Check **Start on startup (minimized)** to launch LightMonitor hidden in the tray when you sign in.
-5. Close or minimize the window to keep it running in the system tray.
+2. Pick a display in the **Monitor** dropdown if you have more than one physical monitor. LightMonitor reloads its values and supported controls.
+3. Move a slider to change the setting on the physical monitor. Changes are applied automatically.
+4. Select a color preset or input source from the dropdowns when the monitor supports them.
+5. Check **Start on startup (minimized)** to launch LightMonitor hidden in the tray when you sign in.
+6. Close or minimize the window to keep it running in the system tray.
    - Left-click the tray icon to show a Windows notification with brightness, contrast and saturation values.
    - Double-click the tray icon to restore the main window.
    - Right-click the tray icon to open the compact popup or quit.
