@@ -1,16 +1,39 @@
-# LightMonitor
+<p align="center">
+  <img src="docs/screenshots/icon.png" width="96" height="96" alt="LightMonitor icon">
+</p>
+<h1 align="center">LightMonitor</h1>
+<p align="center">
+  <strong>Tiny portable Windows GUI and CLI for physical monitor control.</strong><br>
+  Brightness, contrast, RGB gain, color preset and input source over DDC/CI (VESA MCCS).
+</p>
+<p align="center">
+  <a href="https://github.com/LeSoviet/LightMonitor/releases/latest"><img src="https://img.shields.io/github/v/release/LeSoviet/LightMonitor?style=for-the-badge&logo=github&label=release&color=2ea44f" alt="Latest release"></a>
+  <a href="#compatibility-and-support"><img src="https://img.shields.io/badge/Windows-10%2022H2%20%7C%2011%20x64-0078D4?style=for-the-badge&logo=windows&logoColor=white" alt="Windows 10 22H2 and Windows 11 x64"></a>
+  <a href="#building"><img src="https://img.shields.io/badge/C-language-00599C?style=for-the-badge&logo=c&logoColor=white" alt="C"></a>
+  <a href="#features"><img src="https://img.shields.io/badge/Framework-Win32-24292F?style=for-the-badge&logo=windows&logoColor=white" alt="Win32"></a>
+  <a href="#features"><img src="https://img.shields.io/badge/Protocol-DDC%2FCI%20%2F%20MCCS-0891B2?style=for-the-badge" alt="DDC/CI and VESA MCCS"></a>
+  <a href="#features"><img src="https://img.shields.io/badge/Driver-dxva2.dll-4B5563?style=for-the-badge" alt="dxva2.dll"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/LeSoviet/LightMonitor?style=for-the-badge&color=blue" alt="MIT License"></a>
+</p>
+<p align="center">
+  <a href="#screenshot">Screenshot</a> ·
+  <a href="#features">Features</a> ·
+  <a href="#download">Download</a> ·
+  <a href="#usage">Usage</a> ·
+  <a href="#command-line-tool">CLI</a> ·
+  <a href="#compatibility-and-support">Compatibility</a> ·
+  <a href="#building">Building</a>
+</p>
 
 A tiny, portable Windows GUI for controlling the physical settings of a monitor over DDC/CI (VESA MCCS).
 
 It talks to the monitor through the display's I2C/DDC channel using `dxva2.dll`; no driver, service, installer, or administrator privileges are required.
 
-## Download
+## Screenshot
 
-Download the latest portable build from [Releases](https://github.com/LeSoviet/LightMonitor/releases/latest). Unzip it and run `LightMonitor.exe`.
-
-## Screenshots
-
-![LightMonitor main window](docs/screenshots/main-window.png)
+<p align="center">
+  <img src="docs/screenshots/main-window.png" alt="LightMonitor main window" width="360">
+</p>
 
 ## Features
 
@@ -30,27 +53,9 @@ Download the latest portable build from [Releases](https://github.com/LeSoviet/L
 - Portable single executable with a matching command-line tool.
 - Light and dark Windows 11-style UI.
 
-## Compatibility and support
+## Download
 
-| Area | Support | Notes |
-|---|---|---|
-| Windows | Windows 10 22H2, Windows 11 | x64 builds only; no 32-bit or ARM64 binaries |
-| Monitor link | DDC/CI (VESA MCCS) over DisplayPort, HDMI, DVI-D, VGA | DDC/CI must be enabled in the monitor OSD menu |
-| Multi-monitor | All display and physical monitors enumerated | Select the active monitor in the **Monitor** dropdown; selection is persisted per user |
-| Capabilities | MCCS capabilities string (`GetCapabilitiesStringLength` / `CapabilitiesRequestAndCapabilitiesReply`) | Unsupported controls are disabled. If the string is missing or malformed, controls stay enabled and failures are shown in the status line |
-| Hardware controls | Brightness `0x10`, contrast `0x12`, RGB gains `0x16`/`0x18`/`0x1A`, color preset `0x14`, input `0x60` | Guarded by advertised capabilities and DDC/CI replies; RGB gains only apply in the **User 1** preset |
-| Software color | Whole desktop via `MagSetFullscreenColorEffect` | Not per monitor and not HDR-aware; restored on exit |
-| GPU drivers | AMD, NVIDIA, Intel display drivers | DDC/CI behavior varies by driver, port and adapter |
-| Privileges | Standard user, portable | No installer, service, driver or admin rights |
-
-## Limitations
-
-- **DDC/CI must be enabled in the monitor OSD.** Many monitors ship with it disabled, and some inputs or modes turn it off.
-- **Internal laptop panels, docking stations, KVM switches and some adapters or converters** may not expose DDC/CI. Those monitors stay selectable, but reads and writes fail with a clear status message while other monitors remain usable.
-- **Capabilities vary by monitor.** Not every monitor supports brightness, contrast, RGB gains, color presets or input selection. LightMonitor disables controls the monitor does not advertise; some monitors report incomplete or missing capabilities strings, in which case controls remain enabled and failures are reported in the status line.
-- **GPU driver quirks.** AMD, NVIDIA and Intel drivers may expose different monitor handles or block DDC/CI on certain ports, and driver updates can change behavior. Some AMD drivers return a physical-monitor handle of 0, which LightMonitor handles.
-- **Software color is whole-desktop and HDR-unaware.** `MagSetFullscreenColorEffect` applies a color matrix to the entire desktop (all monitors, not per monitor) and does not account for HDR output. It is not a per-monitor calibration and does not use `SetDeviceGammaRamp`. If the Magnification API is unavailable, the Driver (software) section is disabled.
-- **x64 only.** Release binaries are built for 64-bit Windows; there is no 32-bit or ARM64 build.
+Download the latest portable build from [Releases](https://github.com/LeSoviet/LightMonitor/releases/latest). Unzip it and run `LightMonitor.exe`.
 
 ## Usage
 
@@ -92,6 +97,28 @@ Examples:
 .\LightMonitor-cli.exe input 17
 ```
 
+## Compatibility and support
+
+| Area | Support | Notes |
+|---|---|---|
+| Windows | Windows 10 22H2, Windows 11 | x64 builds only; no 32-bit or ARM64 binaries |
+| Monitor link | DDC/CI (VESA MCCS) over DisplayPort, HDMI, DVI-D, VGA | DDC/CI must be enabled in the monitor OSD menu |
+| Multi-monitor | All display and physical monitors enumerated | Select the active monitor in the **Monitor** dropdown; selection is persisted per user |
+| Capabilities | MCCS capabilities string (`GetCapabilitiesStringLength` / `CapabilitiesRequestAndCapabilitiesReply`) | Unsupported controls are disabled. If the string is missing or malformed, controls stay enabled and failures are shown in the status line |
+| Hardware controls | Brightness `0x10`, contrast `0x12`, RGB gains `0x16`/`0x18`/`0x1A`, color preset `0x14`, input `0x60` | Guarded by advertised capabilities and DDC/CI replies; RGB gains only apply in the **User 1** preset |
+| Software color | Whole desktop via `MagSetFullscreenColorEffect` | Not per monitor and not HDR-aware; restored on exit |
+| GPU drivers | AMD, NVIDIA, Intel display drivers | DDC/CI behavior varies by driver, port and adapter |
+| Privileges | Standard user, portable | No installer, service, driver or admin rights |
+
+## Limitations
+
+- **DDC/CI must be enabled in the monitor OSD.** Many monitors ship with it disabled, and some inputs or modes turn it off.
+- **Internal laptop panels, docking stations, KVM switches and some adapters or converters** may not expose DDC/CI. Those monitors stay selectable, but reads and writes fail with a clear status message while other monitors remain usable.
+- **Capabilities vary by monitor.** Not every monitor supports brightness, contrast, RGB gains, color presets or input selection. LightMonitor disables controls the monitor does not advertise; some monitors report incomplete or missing capabilities strings, in which case controls remain enabled and failures are reported in the status line.
+- **GPU driver quirks.** AMD, NVIDIA and Intel drivers may expose different monitor handles or block DDC/CI on certain ports, and driver updates can change behavior. Some AMD drivers return a physical-monitor handle of 0, which LightMonitor handles.
+- **Software color is whole-desktop and HDR-unaware.** `MagSetFullscreenColorEffect` applies a color matrix to the entire desktop (all monitors, not per monitor) and does not account for HDR output. It is not a per-monitor calibration and does not use `SetDeviceGammaRamp`. If the Magnification API is unavailable, the Driver (software) section is disabled.
+- **x64 only.** Release binaries are built for 64-bit Windows; there is no 32-bit or ARM64 build.
+
 ## Building
 
 Requirements: MinGW-w64 `gcc` and `windres` available in `PATH`.
@@ -131,3 +158,11 @@ LightMonitor\
 - Clicking **Show desktop** minimizes LightMonitor normally to the taskbar instead of hiding it to the tray.
 - The app is designed to stay small and portable: all state lives in the registry under the current user, and no background service is installed.
 - Software color uses the Windows Magnification API fullscreen color matrix (`magnification.dll`, loaded dynamically). It affects the whole desktop while LightMonitor is running and is restored when the app quits.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
+
+## Author
+
+Daniel Khadour
