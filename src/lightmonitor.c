@@ -1008,6 +1008,23 @@ static void sync_popup_from_main(void)
     }
 }
 
+static void show_tray_summary(void)
+{
+    if (!g_tray_added)
+        return;
+    int brightness = (int)SendMessageA(g_trackbars[0], TBM_GETPOS, 0, 0);
+    int contrast = (int)SendMessageA(g_trackbars[1], TBM_GETPOS, 0, 0);
+    int saturation = g_sw_vals[SW_SAT];
+    NOTIFYICONDATAA nid = g_nid;
+    nid.uFlags = NIF_INFO | NIF_REALTIME;
+    nid.dwInfoFlags = NIIF_INFO;
+    lstrcpynA(nid.szInfoTitle, "LightMonitor", sizeof(nid.szInfoTitle));
+    wsprintfA(nid.szInfo,
+              "Brightness (hardware): %d\nContrast (hardware): %d\nSaturation (software): %d",
+              brightness, contrast, saturation);
+    Shell_NotifyIconA(NIM_MODIFY, &nid);
+}
+
 static void hide_popup(void)
 {
     if (g_popup && IsWindowVisible(g_popup))
@@ -1471,7 +1488,7 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         if (wp == TIMER_TRAY_CLICK) {
             KillTimer(hwnd, TIMER_TRAY_CLICK);
             hide_popup();
-            show_tray_menu(hwnd);
+            show_tray_summary();
             return 0;
         }
         if (wp == TIMER_APPLY) {
