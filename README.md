@@ -106,4 +106,5 @@ LightMonitor\
 - DDC/CI support varies between monitors and inputs. If a value does not answer, check that DDC/CI is enabled in the monitor's OSD.
 - The startup entry points to the current executable path. If the folder is moved, toggle the option off and on again to refresh the entry.
 - The desktop shortcut is refreshed on every launch to point to the current executable path, so moving the portable folder does not leave a broken shortcut.
+- Clicking **Show desktop** minimizes LightMonitor normally to the taskbar instead of hiding it to the tray.
 - The app is designed to stay small and portable: all state lives in the registry under the current user, and no background service is installed.

@@ -1123,13 +1123,6 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         }
         break;
 
-    case WM_SIZE:
-        if (wp == SIZE_MINIMIZED) {
-            hide_popup();
-            ShowWindow(hwnd, SW_HIDE);
-        }
-        return 0;
-
     case WM_HSCROLL:
         for (int i = 0; i < SLIDER_COUNT; i++) {
             if ((HWND)lp == g_trackbars[i]) {
