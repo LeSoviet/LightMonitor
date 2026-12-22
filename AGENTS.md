@@ -40,6 +40,11 @@ LightMonitor is a tiny portable Win32 GUI + CLI for controlling physical monitor
 - **Interaction direction**: mouse wheel up increases the value under the cursor (sliders/knobs) or scrolls lists toward the top; wheel down decreases the value or scrolls toward the end. Dragging up/right increases; scrollbar thumbs move down/right as the scroll offset grows. Never invert wheel, drag or scrollbar direction.
 - Before finishing any UI change, capture and inspect a screenshot: check grid alignment, >= 8 px gutters, and that section headers, labels, values and status are distinguishable at a glance.
 
+## Delivery
+
+- **Delivery is mandatory for every edit/fix/feature, not only releases:** the user must receive the updated app running the latest build, ready to inspect/test; source edits, build output or passing tests alone are not a deliverable.
+- Stop any running instance, rebuild with `scripts\build.bat`, relaunch `build\LightMonitor.exe`, and leave the new process open/visible for the user; verify the running instance is the new build. If it cannot be launched, report plainly which build/version remains running.
+
 ## Verification
 
 - `scripts\build.bat` ends with `BUILD_OK`.

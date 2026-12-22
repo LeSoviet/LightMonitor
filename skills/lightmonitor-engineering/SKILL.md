@@ -33,6 +33,7 @@ description: Work on LightMonitor's Win32 DDC/CI GUI/CLI, tray behavior, startup
 .\build\LightMonitor-cli.exe list
 ```
 
+- **Delivery (every edit/fix/feature):** stop any running instance, rebuild, relaunch `build\LightMonitor.exe`, verify the running process is the new build, and leave it open for the user to test. Source edits, build output or tests alone are not a deliverable; if it cannot be launched, report plainly which build/version remains running.
 - Check window title and slider values against the physical monitor.
 - Verify shortcut target/icon with the Windows shell after moving the folder.
 - Verify Show desktop: window remains visible in taskbar as minimized (not hidden to tray), then restores.
