@@ -1,0 +1,48 @@
+# LightMonitor - Agent Guide
+
+LightMonitor is a tiny portable Win32 GUI + CLI for controlling physical monitor settings over DDC/CI (VESA MCCS), using `dxva2.dll` dynamically. No installer, service, driver or admin rights are required.
+
+## Commands
+
+| Command | Purpose |
+|---|---|
+| `scripts\build.bat` | Build `build\LightMonitor.exe` and `build\LightMonitor-cli.exe` (MinGW gcc + windres in PATH) |
+| `build\LightMonitor-cli.exe list` | List physical monitors |
+| `build\LightMonitor-cli.exe <feature> [value]` | Read/write DDC/CI features |
+
+## Architecture
+
+- `src\lightmonitor.c` - single-file Win32 GUI:
+  - DDC/CI layer loads `dxva2.dll` dynamically (`EnumMonitors`, `GetPhysicalMonitorsFromHMONITOR`, `GetVCPFeatureAndVCPFeatureReply`, `SetVCPFeature`).
+  - Custom owner-drawn Windows 11-style UI with brightness/contrast/RGB sliders, color preset and input combos, status text.
+  - Tray icon + popup; startup checkbox writes `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\LightMonitor = "<current exe>" --minimized` and validates the current exe path.
+  - Desktop shortcut `LightMonitor.lnk` is created/refreshed on every launch via `IShellLinkW` and `SHGetSpecialFolderPathW` (per-user, no admin).
+  - Close hides to tray; double-click tray restores; right-click menu opens compact popup / quits.
+  - `WM_SYSCOMMAND SC_MINIMIZE` hides to tray; there is intentionally no `WM_SIZE SIZE_MINIMIZED` hide handler, so Windows **Show desktop** minimizes normally to the taskbar.
+  - `--minimized` starts hidden in the tray.
+- `src\lightmonitor-cli.c` - standalone command-line tool with the same DDC/CI layer.
+- `resources\lightmonitor.rc` - app icon (`lightmonitor.ico`).
+- `scripts\build.bat` - compiles with `gcc -O2 -Wall -Wextra -mwindows`, links `comctl32`, `gdi32`, `user32`, `shell32`, `advapi32`, `ole32`, `uuid`.
+
+## Rules
+
+- No hardcoded user paths or drive letters. Use `GetModuleFileName`, `SHGetSpecialFolderPathW`, registry `HKCU`, and repo-relative script paths.
+- Never require admin. Startup and shortcut are per-user.
+- Preserve the fixed-size window and standard titlebar spacing (`WS_THICKFRAME` + border hit-test).
+- Window title format: `LightMonitor - <monitor name>`.
+- DDC/CI failures must show a clear message and not crash.
+- Keep the binary small and dependency-free; no external runtime libraries.
+- Never commit, push, tag or publish releases unless the user explicitly asks.
+- Keep README screenshots/docs in English.
+
+## Verification
+
+- `scripts\build.bat` ends with `BUILD_OK`.
+- Launch `build\LightMonitor.exe`, confirm title and sliders reflect monitor values.
+- Confirm desktop shortcut target/icon points to the current exe.
+- Confirm Show desktop minimizes to taskbar and restores (not hides to tray).
+- For CLI changes test `list`, `features`, read/write of a value.
+
+## Skills
+
+- `skills\lightmonitor-engineering\SKILL.md` - implementation and testing guide.

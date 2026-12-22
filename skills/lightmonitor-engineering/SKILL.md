@@ -1,0 +1,38 @@
+---
+name: lightmonitor-engineering
+description: Work on LightMonitor's Win32 DDC/CI GUI/CLI, tray behavior, startup entry, desktop shortcut and release packaging. Use when modifying LightMonitor source, build scripts or docs.
+---
+
+# LightMonitor Engineering
+
+## Key Files
+
+- `src\lightmonitor.c` - GUI and tray; all UI is custom-painted with GDI and logical DPI scaling (`S()`).
+- `src\lightmonitor-cli.c` - CLI; shares DDC/CI concepts but standalone.
+- `resources\lightmonitor.rc` + `resources\lightmonitor.ico` - icon resource.
+- `scripts\build.bat` - gcc/windres build; outputs to `build\`.
+
+## Behavior Contracts
+
+- **Startup**: registry value `LightMonitor` under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`; command must be `"<current exe path>" --minimized`, validated against the current executable path. Legacy `MonitorControl` value is removed on toggle.
+- **Shortcut**: `LightMonitor.lnk` on the user's Desktop, target/working dir/icon updated to current exe on every launch.
+- **Close**: hides to tray (WM_CLOSE hides; does not exit).
+- **Minimize button**: `WM_SYSCOMMAND SC_MINIMIZE` hides to tray.
+- **Show desktop**: do not hide on `WM_SIZE SIZE_MINIMIZED`; the window should minimize normally to the taskbar and restore.
+- **Tray**: single click shows popup/menu behavior; double click restores main window; right click opens popup/quit.
+- **Title**: `LightMonitor - <monitor name>`.
+- **No admin / no install**: keep portable and per-user.
+
+## Build & Test
+
+```powershell
+.\scripts\build.bat
+.\build\LightMonitor.exe
+.\build\LightMonitor-cli.exe list
+```
+
+- Check window title and slider values against the physical monitor.
+- Verify shortcut target/icon with the Windows shell after moving the folder.
+- Verify Show desktop: window remains visible in taskbar as minimized (not hidden to tray), then restores.
+- Test `--minimized` launches hidden with tray icon.
+- Clean up any temporary test files; never leave personal paths in code/docs.
