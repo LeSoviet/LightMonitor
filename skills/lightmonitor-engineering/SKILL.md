@@ -19,9 +19,10 @@ description: Work on LightMonitor's Win32 DDC/CI GUI/CLI, tray behavior, startup
 - **Close**: hides to tray (WM_CLOSE hides; does not exit).
 - **Minimize button**: `WM_SYSCOMMAND SC_MINIMIZE` hides to tray.
 - **Show desktop**: do not hide on `WM_SIZE SIZE_MINIMIZED`; the window should minimize normally to the taskbar and restore.
-- **Tray**: single click shows popup/menu behavior; double click restores main window; right click opens popup/quit.
+- **Tray**: single left click shows a Windows notification with hardware brightness/contrast and software saturation; double click restores main window; right click opens the menu (compact popup / quit).
 - **Title**: `LightMonitor - <monitor name>`.
 - **No admin / no install**: keep portable and per-user.
+- **Spacing and text hierarchy**: use 4/8/12/16 logical px (`S()`) steps; keep >= 8 px between controls/buttons/combos, between cards, and between lists and scrollbars (center scrollbars in their gutter). Make section headers, labels, values, hints and status visually distinct with font/color; never ship flat text with no hierarchy. Inspect a screenshot of the changed window before finishing.
 
 ## Build & Test
 

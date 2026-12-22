@@ -17,7 +17,7 @@ LightMonitor is a tiny portable Win32 GUI + CLI for controlling physical monitor
   - Custom owner-drawn Windows 11-style UI with brightness/contrast/RGB sliders, color preset and input combos, status text.
   - Tray icon + popup; startup checkbox writes `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\LightMonitor = "<current exe>" --minimized` and validates the current exe path.
   - Desktop shortcut `LightMonitor.lnk` is created/refreshed on every launch via `IShellLinkW` and `SHGetSpecialFolderPathW` (per-user, no admin).
-  - Close hides to tray; double-click tray restores; right-click menu opens compact popup / quits.
+  - Close hides to tray; left-click tray shows a Windows notification with hardware brightness/contrast and software saturation; double-click restores; right-click menu opens compact popup / quits.
   - `WM_SYSCOMMAND SC_MINIMIZE` hides to tray; there is intentionally no `WM_SIZE SIZE_MINIMIZED` hide handler, so Windows **Show desktop** minimizes normally to the taskbar.
   - `--minimized` starts hidden in the tray.
 - `src\lightmonitor-cli.c` - standalone command-line tool with the same DDC/CI layer.
@@ -34,6 +34,9 @@ LightMonitor is a tiny portable Win32 GUI + CLI for controlling physical monitor
 - Keep the binary small and dependency-free; no external runtime libraries.
 - Never commit, push, tag or publish releases unless the user explicitly asks.
 - Keep README screenshots/docs in English.
+- **Spacing scale**: use 4/8/12/16 logical px (`S()`) steps. Card padding 12-16 px; 8 px gap between cards; at least 8 px between controls, buttons or combo boxes; at least 8 px between lists and scrollbars (center scrollbars in their gutter). Never leave a control closer than 8 px to a card edge, another control, or the window edge.
+- **Text hierarchy (never flat)**: every screen must visually distinguish page/section labels, control labels and values, and status/hint text using font size, weight and color. Never render titles, section headers, descriptions and status in the same style/color. For new UI elements, use the theme's primary/secondary text colors and existing fonts; status/feedback must not look like a static label.
+- Before finishing any UI change, capture and inspect a screenshot: check grid alignment, >= 8 px gutters, and that section headers, labels, values and status are distinguishable at a glance.
 
 ## Verification
 

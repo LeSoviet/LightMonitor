@@ -12,8 +12,6 @@ Download the latest portable build from [Releases](https://github.com/LeSoviet/L
 
 ![LightMonitor main window](docs/screenshots/main-window.png)
 
-![LightMonitor tray popup](docs/screenshots/tray-popup.png)
-
 ## Features
 
 - **Monitor (hardware)** section over DDC/CI:
@@ -24,7 +22,7 @@ Download the latest portable build from [Releases](https://github.com/LeSoviet/L
 - **Driver (software)** section applied to the desktop color pipeline, with no DDC/CI:
   - Color temperature (`4000-10000 K`), brightness (`-100` to `100`), hue (`-30` to `30`), contrast (`0-200`) and saturation (`0-200`), with a **Reset** button.
   - Values are saved per user and applied while LightMonitor is running; the previous fullscreen color effect is restored on exit.
-- Compact tray icon and popup with brightness and contrast controls.
+- Tray icon: left-click shows a Windows notification with hardware brightness/contrast and software saturation; the compact popup (brightness and contrast) is available from the tray menu.
 - Optional **Start on startup (minimized)** checkbox (per-user, no admin required).
 - Creates a **LightMonitor** shortcut on the desktop on launch (no admin required).
 - Portable single executable with a matching command-line tool.
@@ -45,6 +43,7 @@ Run `build\LightMonitor.exe`:
 3. Select a color preset or input source from the dropdowns.
 4. Check **Start on startup (minimized)** to launch LightMonitor hidden in the tray when you sign in.
 5. Close or minimize the window to keep it running in the system tray.
+   - Left-click the tray icon to show a Windows notification with brightness, contrast and saturation values.
    - Double-click the tray icon to restore the main window.
    - Right-click the tray icon to open the compact popup or quit.
 
