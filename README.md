@@ -7,13 +7,13 @@
   Brightness, contrast, RGB gain, color preset and input source over DDC/CI (VESA MCCS).
 </p>
 <p align="center">
-  <a href="https://github.com/LeSoviet/LightMonitor/releases/latest"><img src="https://img.shields.io/github/v/release/LeSoviet/LightMonitor?style=for-the-badge&logo=github&label=release&color=2ea44f" alt="Latest release"></a>
+  <a href="https://github.com/LightSuite/LightMonitor/releases/latest"><img src="https://img.shields.io/github/v/release/LightSuite/LightMonitor?style=for-the-badge&logo=github&label=release&color=2ea44f" alt="Latest release"></a>
   <a href="#compatibility-and-support"><img src="https://img.shields.io/badge/Windows-10%2022H2%20%7C%2011%20x64-0078D4?style=for-the-badge&logo=windows&logoColor=white" alt="Windows 10 22H2 and Windows 11 x64"></a>
   <a href="#building"><img src="https://img.shields.io/badge/C-language-00599C?style=for-the-badge&logo=c&logoColor=white" alt="C"></a>
   <a href="#features"><img src="https://img.shields.io/badge/Framework-Win32-24292F?style=for-the-badge&logo=windows&logoColor=white" alt="Win32"></a>
   <a href="#features"><img src="https://img.shields.io/badge/Protocol-DDC%2FCI%20%2F%20MCCS-0891B2?style=for-the-badge" alt="DDC/CI and VESA MCCS"></a>
   <a href="#features"><img src="https://img.shields.io/badge/Driver-dxva2.dll-4B5563?style=for-the-badge" alt="dxva2.dll"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/github/license/LeSoviet/LightMonitor?style=for-the-badge&color=blue" alt="MIT License"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/LightSuite/LightMonitor?style=for-the-badge&color=blue" alt="MIT License"></a>
 </p>
 <p align="center">
   <a href="#screenshot">Screenshot</a> ·
@@ -55,7 +55,7 @@ It talks to the monitor through the display's I2C/DDC channel using `dxva2.dll`;
 
 ## Download
 
-Download the latest portable build from [Releases](https://github.com/LeSoviet/LightMonitor/releases/latest). Unzip it and run `LightMonitor.exe`.
+Download the latest portable build from [Releases](https://github.com/LightSuite/LightMonitor/releases/latest). Unzip it and run `LightMonitor.exe`.
 
 ## Usage
 
