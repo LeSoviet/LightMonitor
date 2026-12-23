@@ -14,9 +14,10 @@ description: Work on LightMonitor's Win32 DDC/CI GUI/CLI, tray behavior, startup
 
 ## Behavior Contracts
 
-- **Startup**: registry value `LightMonitor` under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`; command must be `"<current exe path>" --minimized`, validated against the current executable path. Legacy `MonitorControl` value is removed on toggle.
+- **Startup**: registry value `LightMonitor` under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`; command must be `"<current exe path>" --service`, validated against the current executable path. Existing Run entries are refreshed on launch; legacy `MonitorControl` value is removed on toggle.
 - **Shortcuts**: `LightMonitor.lnk` in both the user's Desktop and Start Menu (`Programs`) folders, target/working dir/icon updated to current exe on every launch. The app is portable; there is no installer.
-- **Close**: hides to tray (WM_CLOSE hides; does not exit).
+- **Resident color helper**: the UI spawns `LightMonitor.exe --service` hidden; it owns `MagSetFullscreenColorEffect`, polls saved software values from `HKCU\Software\LightMonitor`, and survives closing/quitting the UI. Single instance via `Local\LightMonitor.ColorService` mutex. Default/Reset values restore the previous effect and exit the helper; changing a software value again respawns it.
+- **Close**: hides to tray (WM_CLOSE hides; does not exit). Quit closes the UI only; the color helper stays alive.
 - **Minimize button**: `WM_SYSCOMMAND SC_MINIMIZE` hides to tray.
 - **Show desktop**: do not hide on `WM_SIZE SIZE_MINIMIZED`; the window should minimize normally to the taskbar and restore.
 - **Tray**: single left click shows a Windows notification with hardware brightness/contrast and software saturation; double click restores main window; right click opens the menu (compact popup / quit).

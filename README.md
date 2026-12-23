@@ -45,10 +45,10 @@ It talks to the monitor through the display's I2C/DDC channel using `dxva2.dll`;
   - Color preset selection (`6500 K`, `7500 K`, `9300 K`, `User 1`) and input source selection (`HDMI-1`, `VGA`) when supported by the monitor.
 - **Driver (software)** section applied to the desktop color pipeline, with no DDC/CI:
   - Color temperature (`4000-10000 K`), brightness (`-100` to `100`), hue (`-30` to `30`), contrast (`0-200`) and saturation (`0-200`), with a **Reset** button.
-  - Values are saved per user and applied while LightMonitor is running; the previous fullscreen color effect is restored on exit.
+  - Values are saved per user and kept applied by a small hidden resident helper process (`LightMonitor.exe --service`), so closing or quitting the window does not restore the color. **Reset** restores the previous fullscreen effect, and the next value change starts the helper again.
   - Affects the entire desktop (all monitors), not just the selected monitor, and is not HDR-aware.
 - Tray icon: left-click shows a Windows notification with hardware brightness/contrast and software saturation; the compact popup (brightness and contrast) is available from the tray menu.
-- Optional **Start on startup (minimized)** checkbox (per-user, no admin required).
+- Optional **Start on startup (minimized)** checkbox starts the hidden color helper at sign-in (per-user, no admin required).
 - Creates or refreshes **LightMonitor** shortcuts on both the desktop and the Start Menu on launch (no admin required). LightMonitor is portable; there is no installer.
 - Portable single executable with a matching command-line tool.
 - Light and dark Windows 11-style UI.
@@ -65,8 +65,8 @@ Run `build\LightMonitor.exe`:
 2. Pick a display in the **Monitor** dropdown if you have more than one physical monitor. LightMonitor reloads its values and supported controls.
 3. Move a slider to change the setting on the physical monitor. Changes are applied automatically.
 4. Select a color preset or input source from the dropdowns when the monitor supports them.
-5. Check **Start on startup (minimized)** to launch LightMonitor hidden in the tray when you sign in.
-6. Close or minimize the window to keep it running in the system tray.
+5. Check **Start on startup (minimized)** to start the hidden color helper when you sign in.
+6. Close or minimize the window to keep it running in the system tray. Quitting the UI leaves the color helper running; **Reset** stops it and restores the previous effect.
    - Left-click the tray icon to show a Windows notification with brightness, contrast and saturation values.
    - Double-click the tray icon to restore the main window.
    - Right-click the tray icon to open the compact popup or quit.
@@ -106,7 +106,7 @@ Examples:
 | Multi-monitor | All display and physical monitors enumerated | Select the active monitor in the **Monitor** dropdown; selection is persisted per user |
 | Capabilities | MCCS capabilities string (`GetCapabilitiesStringLength` / `CapabilitiesRequestAndCapabilitiesReply`) | Unsupported controls are disabled. If the string is missing or malformed, controls stay enabled and failures are shown in the status line |
 | Hardware controls | Brightness `0x10`, contrast `0x12`, RGB gains `0x16`/`0x18`/`0x1A`, color preset `0x14`, input `0x60` | Guarded by advertised capabilities and DDC/CI replies; RGB gains only apply in the **User 1** preset |
-| Software color | Whole desktop via `MagSetFullscreenColorEffect` | Not per monitor and not HDR-aware; restored on exit |
+| Software color | Whole desktop via `MagSetFullscreenColorEffect` in a hidden `--service` helper | Not per monitor and not HDR-aware; stays after UI closes/quits; Reset restores the previous effect |
 | GPU drivers | AMD, NVIDIA, Intel display drivers | DDC/CI behavior varies by driver, port and adapter |
 | Privileges | Standard user, portable | No installer, service, driver or admin rights |
 
@@ -153,11 +153,11 @@ LightMonitor\
 ## Notes
 
 - DDC/CI support varies between monitors and inputs. If a value does not answer, check that DDC/CI is enabled in the monitor's OSD.
-- The startup entry points to the current executable path. If the folder is moved, toggle the option off and on again to refresh the entry.
+- The startup entry runs `"<current exe>" --service` and is refreshed to the current path on launch when enabled.
 - The desktop and Start Menu shortcuts are refreshed on every launch to point to the current executable path, so moving the portable folder does not leave broken shortcuts.
 - Clicking **Show desktop** minimizes LightMonitor normally to the taskbar instead of hiding it to the tray.
-- The app is designed to stay small and portable: all state lives in the registry under the current user, and no background service is installed.
-- Software color uses the Windows Magnification API fullscreen color matrix (`magnification.dll`, loaded dynamically). It affects the whole desktop while LightMonitor is running and is restored when the app quits.
+- The app is designed to stay small and portable: all state lives in the registry under the current user, and no Windows service, driver or installer is installed.
+- Software color uses the Windows Magnification API fullscreen color matrix (`magnification.dll`, loaded dynamically) inside a hidden resident helper process launched with `--service`. It affects the whole desktop, survives closing or quitting the UI, is started at sign-in when **Start on startup** is enabled, and is restored by **Reset**.
 
 ## License
 

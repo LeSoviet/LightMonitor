@@ -1046,8 +1046,18 @@ static void update_sw_value_label(int index, int value)
 }
 
 /* Magnification API color matrix: affects the entire desktop (not per
-   monitor) and is not HDR-aware. SetDeviceGammaRamp is intentionally not used. */
-static int init_software_color(void)
+   monitor) and is not HDR-aware. SetDeviceGammaRamp is intentionally not used.
+   A resident helper process (--service) owns the effect so closing the UI
+   does not restore the color. */
+static int sw_values_are_default(void)
+{
+    for (int i = 0; i < SW_COUNT; i++)
+        if (g_sw_vals[i] != sw_sliders[i].def)
+            return 0;
+    return 1;
+}
+
+static int init_magnification(void)
 {
     HMODULE mag = LoadLibraryA("magnification.dll");
     if (!mag)
@@ -1066,31 +1076,119 @@ static int init_software_color(void)
         if (pMagGetFull(&current))
             g_mag_base = current;
     }
-    g_mag_ok = 1;
     return 1;
 }
 
-static void shutdown_software_color(void)
+static void shutdown_magnification(void)
 {
-    if (!g_mag_ok)
-        return;
-    pMagSetFull(&g_mag_base);
-    pMagUninit();
-    g_mag_ok = 0;
+    if (pMagSetFull)
+        pMagSetFull(&g_mag_base);
+    if (pMagUninit)
+        pMagUninit();
+    pMagInit = NULL;
+    pMagUninit = NULL;
+    pMagSetFull = NULL;
+    pMagGetFull = NULL;
+}
+
+#define COLOR_SERVICE_MUTEX "Local\\LightMonitor.ColorService"
+
+static int service_is_running(void)
+{
+    HANDLE mutex = OpenMutexA(SYNCHRONIZE, FALSE, COLOR_SERVICE_MUTEX);
+    if (!mutex)
+        return 0;
+    CloseHandle(mutex);
+    return 1;
+}
+
+static int service_ensure_running(void)
+{
+    if (service_is_running())
+        return 1;
+    char exe[MAX_PATH], cmd[MAX_PATH + 32];
+    if (!GetModuleFileNameA(NULL, exe, sizeof(exe)))
+        return 0;
+    wsprintfA(cmd, "\"%s\" --service", exe);
+    STARTUPINFOA si;
+    PROCESS_INFORMATION pi;
+    memset(&si, 0, sizeof(si));
+    si.cb = sizeof(si);
+    si.dwFlags = STARTF_USESHOWWINDOW;
+    si.wShowWindow = SW_HIDE;
+    memset(&pi, 0, sizeof(pi));
+    if (!CreateProcessA(NULL, cmd, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, NULL, &si, &pi))
+        return service_is_running();
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    for (int i = 0; i < 20 && !service_is_running(); i++)
+        Sleep(10);
+    return 1;
+}
+
+static int run_color_service(void)
+{
+    HANDLE mutex = CreateMutexA(NULL, TRUE, COLOR_SERVICE_MUTEX);
+    if (!mutex || GetLastError() == ERROR_ALREADY_EXISTS) {
+        if (mutex)
+            CloseHandle(mutex);
+        return 0;
+    }
+    if (!init_magnification()) {
+        CloseHandle(mutex);
+        return 0;
+    }
+    int applied = 0, last[SW_COUNT] = { 0 };
+    for (;;) {
+        load_sw_values();
+        int changed = !applied;
+        for (int i = 0; i < SW_COUNT; i++)
+            if (g_sw_vals[i] != last[i])
+                changed = 1;
+        if (changed) {
+            if (sw_values_are_default()) {
+                if (pMagSetFull)
+                    pMagSetFull(&g_mag_base);
+                break;
+            }
+            MAG_EFFECT color, total;
+            build_software_matrix(&color);
+            mat_mul(&g_mag_base, &color, &total);
+            if (pMagSetFull(&total)) {
+                for (int i = 0; i < SW_COUNT; i++)
+                    last[i] = g_sw_vals[i];
+                applied = 1;
+            }
+        }
+        Sleep(100);
+    }
+    shutdown_magnification();
+    CloseHandle(mutex);
+    return 0;
+}
+
+static int init_software_color(void)
+{
+    HMODULE mag = LoadLibraryA("magnification.dll");
+    if (!mag)
+        return 0;
+    FreeLibrary(mag);
+    g_mag_ok = 1;
+    if (!sw_values_are_default())
+        service_ensure_running();
+    return 1;
 }
 
 static int apply_software_color(int changed_index)
 {
-    MAG_EFFECT color, total;
     if (!g_mag_ok)
         return 0;
-    build_software_matrix(&color);
-    mat_mul(&g_mag_base, &color, &total);
-    if (!pMagSetFull(&total))
-        return 0;
+    if (changed_index >= 0 && changed_index < SW_COUNT)
+        save_sw_value(changed_index);
+    if (!sw_values_are_default())
+        service_ensure_running();
     if (changed_index >= 0 && changed_index < SW_COUNT) {
         char value[16], msg[96];
-        save_sw_value(changed_index);
         if (changed_index == SW_TEMP)
             wsprintfA(value, "%d K", g_sw_vals[changed_index]);
         else
@@ -1109,7 +1207,7 @@ static int startup_command(char *buf, int cch)
     char exe[MAX_PATH];
     if (!GetModuleFileNameA(NULL, exe, sizeof(exe)))
         return 0;
-    wsprintfA(buf, "\"%s\" --minimized", exe);
+    wsprintfA(buf, "\"%s\" --service", exe);
     (void)cch;
     return 1;
 }
@@ -1161,6 +1259,29 @@ static int startup_set_enabled(int enable)
     }
     RegCloseKey(key);
     return rc == ERROR_SUCCESS;
+}
+
+/* Keeps an existing Run entry aligned with the current exe and --service
+   command; a removed entry means the user opted out. */
+static void startup_refresh_existing(void)
+{
+    HKEY key = NULL;
+    if (RegOpenKeyExA(HKEY_CURRENT_USER, kRunKey, 0, KEY_READ, &key) != ERROR_SUCCESS)
+        return;
+    char buf[1024];
+    DWORD size = sizeof(buf), type = 0;
+    int exists = RegQueryValueExA(key, kRunValue, NULL, &type, (BYTE *)buf, &size) == ERROR_SUCCESS &&
+                 type == REG_SZ;
+    RegCloseKey(key);
+    if (!exists)
+        return;
+    if (size >= sizeof(buf))
+        buf[sizeof(buf) - 1] = '\0';
+    else
+        buf[size] = '\0';
+    char expected[MAX_PATH + 32];
+    if (startup_command(expected, sizeof(expected)) && lstrcmpiA(buf, expected) != 0)
+        startup_set_enabled(1);
 }
 
 /* Pulls every slider and combo from the monitor. */
@@ -1988,7 +2109,6 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 
     case WM_DESTROY:
         release_monitor_handle();
-        shutdown_software_color();
         remove_tray_icon();
         if (g_popup) {
             DestroyWindow(g_popup);
@@ -2047,6 +2167,8 @@ static void ensure_shortcuts(void)
 int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmdline, int show)
 {
     (void)prev;
+    if (cmdline && strstr(cmdline, "--service"))
+        return run_color_service();
     int start_hidden = cmdline && strstr(cmdline, "--minimized") != NULL;
 
     SetProcessDPIAware(); /* sharp text on scaled displays */
@@ -2086,6 +2208,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmdline, int show)
     load_sw_values();
     init_software_color();
 
+    startup_refresh_existing();
     ensure_shortcuts();
 
     char title[160];
@@ -2123,7 +2246,6 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmdline, int show)
                                 NULL, NULL, inst, NULL);
     if (!hwnd) {
         release_monitor_handle();
-        shutdown_software_color();
         return 1;
     }
 
