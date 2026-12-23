@@ -17,7 +17,7 @@ LightMonitor is a tiny portable Win32 GUI + CLI for controlling physical monitor
   - Enumerates all physical monitors; the compact Monitor selector persists the selected monitor in `HKCU\Software\LightMonitor` (`Monitor`) and releases handles on switch/exit. Unsupported VCP controls are disabled from the capabilities string, with safe fallback when it is unavailable.
   - Custom owner-drawn Windows 11-style UI with brightness/contrast/RGB sliders, color preset and input combos, status text.
   - Tray icon + popup; startup checkbox writes `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\LightMonitor = "<current exe>" --minimized` and validates the current exe path.
-  - Desktop shortcut `LightMonitor.lnk` is created/refreshed on every launch via `IShellLinkW` and `SHGetSpecialFolderPathW` (per-user, no admin).
+  - Desktop and Start Menu (`Programs`) shortcuts `LightMonitor.lnk` are created/refreshed on every launch via `IShellLinkW` and `SHGetSpecialFolderPathW` (per-user, no admin). The app is portable; there is no installer.
   - Close hides to tray; left-click tray shows a Windows notification with hardware brightness/contrast and software saturation; double-click restores; right-click menu opens compact popup / quits.
   - `WM_SYSCOMMAND SC_MINIMIZE` hides to tray; there is intentionally no `WM_SIZE SIZE_MINIMIZED` hide handler, so Windows **Show desktop** minimizes normally to the taskbar.
   - `--minimized` starts hidden in the tray.

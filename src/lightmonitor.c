@@ -494,7 +494,7 @@ static int ui_message(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, LRESULT *result
         } else if (canvas_begin(&c, dc, rc.right, rc.bottom, T.bg)) {
             boxed(&c, S(12), S(8), rc.right - S(12), S(378), S(8), T.card, T.border);
             boxed(&c, S(12), S(386), rc.right - S(12), S(646), S(8), T.card, T.border);
-            boxed(&c, S(12), S(654), rc.right - S(12), rc.bottom - S(12), S(8), T.card, T.border);
+            boxed(&c, S(12), S(654), rc.right - S(12), S(730), S(8), T.card, T.border);
             canvas_end(&c, 0, 0);
         }
         EndPaint(hwnd, &ps);
@@ -1732,18 +1732,18 @@ static void create_controls(HWND hwnd)
 
     HWND startup = CreateWindowExA(0, "BUTTON", "Start on startup (minimized)",
                                    WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
-                                   S(28), S(660), S(320), S(26), hwnd,
+                                   S(28), S(662), S(244), S(26), hwnd,
                                    (HMENU)(INT_PTR)ID_STARTUP, inst, NULL);
     g_button_proc = subclass(startup, button_proc);
 
     HWND refresh = CreateWindowExA(0, "BUTTON", "Refresh",
                                    WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
-                                   S(280), S(690), S(120), S(26), hwnd, (HMENU)ID_REFRESH, inst, NULL);
+                                   S(280), S(662), S(120), S(26), hwnd, (HMENU)ID_REFRESH, inst, NULL);
     g_button_proc = subclass(refresh, button_proc);
 
     g_status = CreateWindowExA(0, "STATIC", "Starting...",
                                WS_CHILD | WS_VISIBLE | SS_LEFT,
-                               S(28), S(688), S(244), S(32), hwnd, (HMENU)ID_STATUS, inst, NULL);
+                               S(28), S(696), S(364), S(24), hwnd, (HMENU)ID_STATUS, inst, NULL);
 
     for (HWND child = GetWindow(hwnd, GW_CHILD); child; child = GetWindow(child, GW_HWNDNEXT))
         SendMessageA(child, WM_SETFONT, (WPARAM)g_font, TRUE);
@@ -2000,9 +2000,9 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     return DefWindowProcA(hwnd, msg, wp, lp);
 }
 
-static void ensure_desktop_shortcut(void)
+static void ensure_shortcut(int csidl)
 {
-    WCHAR desktop[MAX_PATH];
+    WCHAR folder[MAX_PATH];
     WCHAR exe[MAX_PATH];
     WCHAR link[MAX_PATH];
     WCHAR dir[MAX_PATH];
@@ -2010,11 +2010,11 @@ static void ensure_desktop_shortcut(void)
     HRESULT hr;
     IShellLinkW *sl = NULL;
 
-    if (!SHGetSpecialFolderPathW(NULL, desktop, CSIDL_DESKTOPDIRECTORY, FALSE))
+    if (!SHGetSpecialFolderPathW(NULL, folder, csidl, FALSE))
         return;
     if (!GetModuleFileNameW(NULL, exe, MAX_PATH))
         return;
-    wsprintfW(link, L"%s\\LightMonitor.lnk", desktop);
+    wsprintfW(link, L"%s\\LightMonitor.lnk", folder);
     lstrcpynW(dir, exe, MAX_PATH);
     slash = wcsrchr(dir, L'\\');
     if (slash)
@@ -2036,6 +2036,12 @@ static void ensure_desktop_shortcut(void)
     }
     if (SUCCEEDED(hr))
         CoUninitialize();
+}
+
+static void ensure_shortcuts(void)
+{
+    ensure_shortcut(CSIDL_DESKTOPDIRECTORY);
+    ensure_shortcut(CSIDL_PROGRAMS);
 }
 
 int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmdline, int show)
@@ -2080,7 +2086,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmdline, int show)
     load_sw_values();
     init_software_color();
 
-    ensure_desktop_shortcut();
+    ensure_shortcuts();
 
     char title[160];
     wsprintfA(title, "LightMonitor - %s",
@@ -2108,7 +2114,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmdline, int show)
 
     DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX |
                   WS_THICKFRAME | WS_CLIPCHILDREN;
-    RECT rc = { 0, 0, S(420), S(734) };
+    RECT rc = { 0, 0, S(420), S(742) };
     AdjustWindowRect(&rc, style, FALSE);
 
     HWND hwnd = CreateWindowExA(0, wc.lpszClassName, title, style,

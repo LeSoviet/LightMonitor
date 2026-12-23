@@ -49,7 +49,7 @@ It talks to the monitor through the display's I2C/DDC channel using `dxva2.dll`;
   - Affects the entire desktop (all monitors), not just the selected monitor, and is not HDR-aware.
 - Tray icon: left-click shows a Windows notification with hardware brightness/contrast and software saturation; the compact popup (brightness and contrast) is available from the tray menu.
 - Optional **Start on startup (minimized)** checkbox (per-user, no admin required).
-- Creates a **LightMonitor** shortcut on the desktop on launch (no admin required).
+- Creates or refreshes **LightMonitor** shortcuts on both the desktop and the Start Menu on launch (no admin required). LightMonitor is portable; there is no installer.
 - Portable single executable with a matching command-line tool.
 - Light and dark Windows 11-style UI.
 
@@ -61,7 +61,7 @@ Download the latest portable build from [Releases](https://github.com/LightSuite
 
 Run `build\LightMonitor.exe`:
 
-1. On first launch, LightMonitor creates a desktop shortcut pointing to the current executable.
+1. On first launch, LightMonitor creates desktop and Start Menu shortcuts pointing to the current executable.
 2. Pick a display in the **Monitor** dropdown if you have more than one physical monitor. LightMonitor reloads its values and supported controls.
 3. Move a slider to change the setting on the physical monitor. Changes are applied automatically.
 4. Select a color preset or input source from the dropdowns when the monitor supports them.
@@ -154,7 +154,7 @@ LightMonitor\
 
 - DDC/CI support varies between monitors and inputs. If a value does not answer, check that DDC/CI is enabled in the monitor's OSD.
 - The startup entry points to the current executable path. If the folder is moved, toggle the option off and on again to refresh the entry.
-- The desktop shortcut is refreshed on every launch to point to the current executable path, so moving the portable folder does not leave a broken shortcut.
+- The desktop and Start Menu shortcuts are refreshed on every launch to point to the current executable path, so moving the portable folder does not leave broken shortcuts.
 - Clicking **Show desktop** minimizes LightMonitor normally to the taskbar instead of hiding it to the tray.
 - The app is designed to stay small and portable: all state lives in the registry under the current user, and no background service is installed.
 - Software color uses the Windows Magnification API fullscreen color matrix (`magnification.dll`, loaded dynamically). It affects the whole desktop while LightMonitor is running and is restored when the app quits.
