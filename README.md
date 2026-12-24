@@ -48,7 +48,7 @@ It talks to the monitor through the display's I2C/DDC channel using `dxva2.dll`;
   - Values are saved per user and kept applied by a small hidden resident helper process (`LightMonitor.exe --service`), so closing or quitting the window does not restore the color. **Reset** restores the previous fullscreen effect, and the next value change starts the helper again.
   - Affects the entire desktop (all monitors), not just the selected monitor, and is not HDR-aware.
 - Tray icon: left-click shows a Windows notification with hardware brightness/contrast and software saturation; the compact popup (brightness and contrast) is available from the tray menu.
-- Optional **Start on startup (minimized)** checkbox starts the hidden color helper at sign-in (per-user, no admin required).
+- The hidden color helper always starts at sign-in so saved software color stays applied. The **Start on startup (minimized)** checkbox also starts the tray UI minimized at sign-in (per-user, no admin required).
 - Creates or refreshes **LightMonitor** shortcuts on both the desktop and the Start Menu on launch (no admin required). LightMonitor is portable; there is no installer.
 - Portable single executable with a matching command-line tool.
 - Light and dark Windows 11-style UI.
@@ -65,7 +65,7 @@ Run `build\LightMonitor.exe`:
 2. Pick a display in the **Monitor** dropdown if you have more than one physical monitor. LightMonitor reloads its values and supported controls.
 3. Move a slider to change the setting on the physical monitor. Changes are applied automatically.
 4. Select a color preset or input source from the dropdowns when the monitor supports them.
-5. Check **Start on startup (minimized)** to start the hidden color helper when you sign in.
+5. Check **Start on startup (minimized)** to also start the tray UI minimized when you sign in. The hidden color helper starts at sign-in either way.
 6. Close or minimize the window to keep it running in the system tray. Quitting the UI leaves the color helper running; **Reset** stops it and restores the previous effect.
    - Left-click the tray icon to show a Windows notification with brightness, contrast and saturation values.
    - Double-click the tray icon to restore the main window.
@@ -153,11 +153,11 @@ LightMonitor\
 ## Notes
 
 - DDC/CI support varies between monitors and inputs. If a value does not answer, check that DDC/CI is enabled in the monitor's OSD.
-- The startup entry runs `"<current exe>" --service` and is refreshed to the current path on launch when enabled.
+- The startup entry always runs `"<current exe>" --service` to keep saved software color applied; when **Start on startup** is checked it runs `"<current exe>" --service --minimized` to also start the tray UI. It is refreshed to the current path on launch, preserving the checked state.
 - The desktop and Start Menu shortcuts are refreshed on every launch to point to the current executable path, so moving the portable folder does not leave broken shortcuts.
 - Clicking **Show desktop** minimizes LightMonitor normally to the taskbar instead of hiding it to the tray.
 - The app is designed to stay small and portable: all state lives in the registry under the current user, and no Windows service, driver or installer is installed.
-- Software color uses the Windows Magnification API fullscreen color matrix (`magnification.dll`, loaded dynamically) inside a hidden resident helper process launched with `--service`. It affects the whole desktop, survives closing or quitting the UI, is started at sign-in when **Start on startup** is enabled, and is restored by **Reset**.
+- Software color uses the Windows Magnification API fullscreen color matrix (`magnification.dll`, loaded dynamically) inside a hidden resident helper process launched with `--service`. It affects the whole desktop, survives closing or quitting the UI, is always started at sign-in by the startup entry, and is restored by **Reset**.
 
 ## License
 

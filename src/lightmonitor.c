@@ -1202,12 +1202,14 @@ static int apply_software_color(int changed_index)
 static const char *kRunKey = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 static const char *kRunValue = "LightMonitor";
 
-static int startup_command(char *buf, int cch)
+/* The hidden color helper always starts at sign-in so saved software color
+   stays applied. The tray UI is added only when "Start on startup" is checked. */
+static int startup_command(char *buf, int cch, int include_tray)
 {
     char exe[MAX_PATH];
     if (!GetModuleFileNameA(NULL, exe, sizeof(exe)))
         return 0;
-    wsprintfA(buf, "\"%s\" --service", exe);
+    wsprintfA(buf, include_tray ? "\"%s\" --service --minimized" : "\"%s\" --service", exe);
     (void)cch;
     return 1;
 }
@@ -1226,12 +1228,35 @@ static int startup_is_enabled(void)
             buf[sizeof(buf) - 1] = '\0';
         else
             buf[size] = '\0';
-        char expected[MAX_PATH + 32];
-        if (startup_command(expected, sizeof(expected)))
+        char expected[MAX_PATH + 48];
+        if (startup_command(expected, sizeof(expected), 1))
             enabled = lstrcmpiA(buf, expected) == 0;
     }
     RegCloseKey(key);
     return enabled;
+}
+
+static int startup_tray_flag(int *present)
+{
+    DWORD value = 0, size = sizeof(value);
+    *present = 0;
+    if (RegGetValueA(HKEY_CURRENT_USER, kAppKey, "StartupTray", RRF_RT_REG_DWORD, NULL,
+                     &value, &size) == ERROR_SUCCESS) {
+        *present = 1;
+        return value != 0;
+    }
+    return 0;
+}
+
+static void startup_set_tray_flag(int enable)
+{
+    HKEY key = NULL;
+    if (RegCreateKeyExA(HKEY_CURRENT_USER, kAppKey, 0, NULL, 0, KEY_SET_VALUE, NULL,
+                        &key, NULL) != ERROR_SUCCESS)
+        return;
+    DWORD value = enable ? 1 : 0;
+    RegSetValueExA(key, "StartupTray", 0, REG_DWORD, (const BYTE *)&value, sizeof(value));
+    RegCloseKey(key);
 }
 
 static int startup_set_enabled(int enable)
@@ -1240,29 +1265,24 @@ static int startup_set_enabled(int enable)
     if (RegCreateKeyExA(HKEY_CURRENT_USER, kRunKey, 0, NULL, 0, KEY_SET_VALUE, NULL,
                         &key, NULL) != ERROR_SUCCESS)
         return 0;
-    LONG rc;
-    if (enable) {
-        char cmd[MAX_PATH + 32];
-        if (!startup_command(cmd, sizeof(cmd))) {
-            RegCloseKey(key);
-            return 0;
-        }
-        rc = RegSetValueExA(key, kRunValue, 0, REG_SZ, (const BYTE *)cmd,
-                            (DWORD)(lstrlenA(cmd) + 1));
-        if (rc == ERROR_SUCCESS)
-            RegDeleteValueA(key, "MonitorControl");
-    } else {
-        rc = RegDeleteValueA(key, kRunValue);
+    char cmd[MAX_PATH + 48];
+    if (!startup_command(cmd, sizeof(cmd), enable)) {
+        RegCloseKey(key);
+        return 0;
+    }
+    LONG rc = RegSetValueExA(key, kRunValue, 0, REG_SZ, (const BYTE *)cmd,
+                             (DWORD)(lstrlenA(cmd) + 1));
+    if (rc == ERROR_SUCCESS) {
         RegDeleteValueA(key, "MonitorControl");
-        if (rc == ERROR_FILE_NOT_FOUND)
-            rc = ERROR_SUCCESS;
+        startup_set_tray_flag(enable);
     }
     RegCloseKey(key);
     return rc == ERROR_SUCCESS;
 }
 
-/* Keeps an existing Run entry aligned with the current exe and --service
-   command; a removed entry means the user opted out. */
+/* Keeps the Run entry aligned with the current exe. The helper is always
+   registered; the tray flag is preserved from the existing entry. Legacy
+   entries (no StartupTray flag) existed only when the checkbox was checked. */
 static void startup_refresh_existing(void)
 {
     HKEY key = NULL;
@@ -1273,15 +1293,20 @@ static void startup_refresh_existing(void)
     int exists = RegQueryValueExA(key, kRunValue, NULL, &type, (BYTE *)buf, &size) == ERROR_SUCCESS &&
                  type == REG_SZ;
     RegCloseKey(key);
-    if (!exists)
-        return;
-    if (size >= sizeof(buf))
-        buf[sizeof(buf) - 1] = '\0';
-    else
-        buf[size] = '\0';
-    char expected[MAX_PATH + 32];
-    if (startup_command(expected, sizeof(expected)) && lstrcmpiA(buf, expected) != 0)
-        startup_set_enabled(1);
+    if (exists) {
+        if (size >= sizeof(buf))
+            buf[sizeof(buf) - 1] = '\0';
+        else
+            buf[size] = '\0';
+    }
+    int has_flag = 0;
+    int include_tray = startup_tray_flag(&has_flag);
+    if (!has_flag)
+        include_tray = exists;
+    char expected[MAX_PATH + 48];
+    if (startup_command(expected, sizeof(expected), include_tray) &&
+        (!has_flag || !exists || lstrcmpiA(buf, expected) != 0))
+        startup_set_enabled(include_tray);
 }
 
 /* Pulls every slider and combo from the monitor. */
@@ -2167,9 +2192,10 @@ static void ensure_shortcuts(void)
 int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmdline, int show)
 {
     (void)prev;
-    if (cmdline && strstr(cmdline, "--service"))
-        return run_color_service();
+    int want_service = cmdline && strstr(cmdline, "--service") != NULL;
     int start_hidden = cmdline && strstr(cmdline, "--minimized") != NULL;
+    if (want_service && !start_hidden)
+        return run_color_service();
 
     SetProcessDPIAware(); /* sharp text on scaled displays */
     HDC screen = GetDC(NULL);
@@ -2207,6 +2233,8 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmdline, int show)
 
     load_sw_values();
     init_software_color();
+    if (want_service)
+        service_ensure_running();
 
     startup_refresh_existing();
     ensure_shortcuts();
