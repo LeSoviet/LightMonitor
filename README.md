@@ -49,6 +49,7 @@ It talks to the monitor through the display's I2C/DDC channel using `dxva2.dll`;
   - Affects the entire desktop (all monitors), not just the selected monitor, and is not HDR-aware.
 - Tray icon: left-click shows a Windows notification with hardware brightness/contrast and software saturation; the compact popup (brightness and contrast) is available from the tray menu.
 - The hidden color helper always starts at sign-in so saved software color stays applied. The **Start on startup (minimized)** checkbox also starts the tray UI minimized at sign-in (per-user, no admin required).
+- Only one LightMonitor window runs at a time: launching the app again restores the existing window (even if it was hidden at sign-in or minimized to the tray) instead of opening another one.
 - Creates or refreshes **LightMonitor** shortcuts on both the desktop and the Start Menu on launch (no admin required). LightMonitor is portable; there is no installer.
 - Portable single executable with a matching command-line tool.
 - Light and dark Windows 11-style UI.

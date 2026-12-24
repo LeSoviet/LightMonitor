@@ -1092,6 +1092,7 @@ static void shutdown_magnification(void)
 }
 
 #define COLOR_SERVICE_MUTEX "Local\\LightMonitor.ColorService"
+#define UI_INSTANCE_MUTEX   "Local\\LightMonitor.UI"
 
 static int service_is_running(void)
 {
@@ -2196,6 +2197,21 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmdline, int show)
     int start_hidden = cmdline && strstr(cmdline, "--minimized") != NULL;
     if (want_service && !start_hidden)
         return run_color_service();
+
+    /* Single UI instance: a second launch restores the running window
+       (including one hidden at sign-in or in the tray) and exits. */
+    HANDLE ui_mutex = CreateMutexA(NULL, TRUE, UI_INSTANCE_MUTEX);
+    if (ui_mutex && GetLastError() == ERROR_ALREADY_EXISTS) {
+        CloseHandle(ui_mutex);
+        if (!start_hidden) {
+            HWND existing = NULL;
+            for (int i = 0; i < 50 && !(existing = FindWindowA("LightMonitorWindow", NULL)); i++)
+                Sleep(10);
+            if (existing)
+                show_main_window(existing);
+        }
+        return 0;
+    }
 
     SetProcessDPIAware(); /* sharp text on scaled displays */
     HDC screen = GetDC(NULL);
