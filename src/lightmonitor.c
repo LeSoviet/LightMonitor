@@ -20,6 +20,7 @@
 #include <math.h>
 
 #include "app_version.h"
+#include "lightlink.h"
 
 #define MAX_PHYS_MONITORS 16
 #define MAX_DISPLAY_MONITORS 16
@@ -80,6 +81,7 @@ enum {
     ID_VALUE_BASE = 301,
     TIMER_APPLY = 1,
     TIMER_TRAY_CLICK = 3,
+    TIMER_LINK = 6,
     WM_TRAYICON = WM_APP + 1,
     WM_APP_QUIT = WM_APP + 2
 };
@@ -1515,6 +1517,110 @@ static void show_main_window(HWND hwnd)
     SetForegroundWindow(hwnd);
 }
 
+/* ---------------- LightLink bus (LightSuite hub integration) -------------- */
+
+#define LIGHTLINK_APP_KEY "monitor"
+
+static void link_publish_state(void)
+{
+    LightLinkState st;
+    char monitor[DESC_LEN];
+    const char *preset = "";
+    const char *input = "";
+    int brightness = -1, contrast = -1;
+
+    monitor[0] = '\0';
+    if (g_mon_ok && g_monitor_name[0])
+        lstrcpynA(monitor, g_monitor_name, sizeof(monitor));
+
+    if (g_mon_ok && g_ddc_ok && g_slider_supported[0])
+        brightness = (int)SendMessageA(g_trackbars[0], TBM_GETPOS, 0, 0);
+    if (g_mon_ok && g_ddc_ok && g_slider_supported[1])
+        contrast = (int)SendMessageA(g_trackbars[1], TBM_GETPOS, 0, 0);
+
+    if (g_mon_ok && g_ddc_ok && g_preset_supported) {
+        int sel = (int)SendMessageA(GetDlgItem(g_main, ID_PRESET), CB_GETCURSEL, 0, 0);
+        if (sel >= 0 && sel < (int)(sizeof(presets) / sizeof(presets[0])))
+            preset = presets[sel].name;
+    }
+    if (g_mon_ok && g_ddc_ok && g_input_supported) {
+        int sel = (int)SendMessageA(GetDlgItem(g_main, ID_INPUT), CB_GETCURSEL, 0, 0);
+        if (sel >= 0 && sel < (int)(sizeof(inputs) / sizeof(inputs[0])))
+            input = inputs[sel].name;
+    }
+
+    lightlink_state_clear(&st);
+    lightlink_state_set(&st, "monitor", monitor);
+    lightlink_state_set_int(&st, "brightness", brightness);
+    lightlink_state_set_int(&st, "contrast", contrast);
+    lightlink_state_set(&st, "preset", preset);
+    lightlink_state_set(&st, "input", input);
+    lightlink_state_set(&st, "software", (g_mag_ok && !sw_values_are_default()) ? "1" : "0");
+    lightlink_state_set_int(&st, "count", g_mon_info_count);
+    lightlink_publish(LIGHTLINK_APP_KEY, &st);
+}
+
+static void link_set_slider(int index, const char *arg)
+{
+    char *end = NULL;
+    long value;
+    if (!g_mon_ok || !g_ddc_ok || !g_slider_supported[index] || !arg)
+        return;
+    while (*arg == ' ' || *arg == '\t')
+        arg++;
+    if (!*arg)
+        return;
+    value = strtol(arg, &end, 10);
+    if (end == arg)
+        return;
+    if (value < 0) value = 0;
+    if (value > 100) value = 100;
+    SendMessageA(g_trackbars[index], TBM_SETPOS, TRUE, (LPARAM)value);
+    update_value_label(index, (int)value);
+    g_dirty[index] = 0;
+    apply_slider(index);
+}
+
+static void link_cycle_combo(HWND hwnd, int id, int count)
+{
+    HWND combo = GetDlgItem(hwnd, id);
+    if (!combo)
+        return;
+    int sel = (int)SendMessageA(combo, CB_GETCURSEL, 0, 0);
+    int next = (sel >= 0 && sel < count - 1) ? sel + 1 : 0;
+    SendMessageA(combo, CB_SETCURSEL, (WPARAM)next, 0);
+    InvalidateRect(combo, NULL, TRUE);
+    SendMessageA(hwnd, WM_COMMAND, MAKEWPARAM(id, CBN_SELCHANGE), (LPARAM)combo);
+}
+
+static void link_command_handler(const char *cmd, const char *arg, void *user)
+{
+    HWND hwnd = (HWND)user;
+    if (!cmd || !hwnd || !IsWindow(hwnd))
+        return;
+    if (strcmp(cmd, "brightness_set") == 0) {
+        link_set_slider(0, arg);
+    } else if (strcmp(cmd, "contrast_set") == 0) {
+        link_set_slider(1, arg);
+    } else if (strcmp(cmd, "preset_next") == 0) {
+        if (g_mon_ok && g_ddc_ok && g_preset_supported)
+            link_cycle_combo(hwnd, ID_PRESET,
+                             (int)(sizeof(presets) / sizeof(presets[0])));
+    } else if (strcmp(cmd, "input_next") == 0) {
+        if (g_mon_ok && g_ddc_ok && g_input_supported)
+            link_cycle_combo(hwnd, ID_INPUT,
+                             (int)(sizeof(inputs) / sizeof(inputs[0])));
+    } else if (strcmp(cmd, "refresh") == 0) {
+        refresh_all(hwnd);
+    }
+}
+
+static void link_tick(HWND hwnd)
+{
+    lightlink_poll_commands(LIGHTLINK_APP_KEY, link_command_handler, (void *)hwnd);
+    link_publish_state();
+}
+
 /* ---------------- custom tray flyout (original compact layout) ------------ */
 
 enum {
@@ -2487,6 +2593,8 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             if (g_mon_ok && g_ddc_ok)
                 set_status("Ready - driver color unavailable");
         }
+        SetTimer(hwnd, TIMER_LINK, 300, NULL);
+        link_tick(hwnd);
         return 0;
 
     case WM_SYSCOMMAND:
@@ -2528,6 +2636,10 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         return 0;
 
     case WM_TIMER:
+        if (wp == TIMER_LINK) {
+            link_tick(hwnd);
+            return 0;
+        }
         if (wp == TIMER_TRAY_CLICK) {
             KillTimer(hwnd, TIMER_TRAY_CLICK);
             if (tray_mini_enabled())
@@ -2681,6 +2793,7 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         return 0;
 
     case WM_DESTROY:
+        KillTimer(hwnd, TIMER_LINK);
         release_monitor_handle();
         remove_tray_icon();
         PostQuitMessage(0);
@@ -2757,6 +2870,8 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmdline, int show)
         }
         return 0;
     }
+
+    lightlink_init(LIGHTLINK_APP_KEY);
 
     SetProcessDPIAware(); /* sharp text on scaled displays */
     HDC screen = GetDC(NULL);

@@ -14,6 +14,30 @@ description: Work on LightMonitor's Win32 DDC/CI GUI/CLI, tray behavior, startup
 - `src\app_version.h` - single source of the app/installer version.
 - `src\setup\setup.cpp` + `resources\LightMonitorSetup.rc` + `src\setup\setup.manifest` + `src\setup\ui\*` - self-contained Win32 installer/uninstaller like LightCleaner (`build\LightMonitorSetup.exe`): UAC elevation with `--auto` continuation (no second click), Program Files install, HKLM Uninstall, Start Menu + optional Desktop shortcuts, SYSTEM CHECK card detecting video driver + monitor/DDC/CI (5 retries, zero physical-monitor handles handled), and a Finish screen whose Finish button launches the installed app with `--window` unelevated via the shell token; payload RCDATA 501 = LightMonitor.exe. Built by `scripts\build.bat`.
 
+## Context Zoom (hard method)
+
+- **Zoom in**: smallest repro, exact call site, verify locally. For
+  well-localized defects only.
+- **Zoom out**: before editing shared infrastructure (DDC/CI device/handle
+  registries, software-color helper state, custom-paint caches), enumerate
+  every consumer and writer of the shared state and re-check invariants:
+  never hold a pointer/handle into a registry across nested calls that can
+  mutate it (swap/realloc/refresh — copy the value or re-fetch); cache keys
+  must include every dimension that changes the artifact (DPI scale, monitor
+  identity) unless provably compensated at use.
+- Symptom in several surfaces at once ⇒ shared layer (zoom out); in exactly
+  one place ⇒ zoom in. Full definition in the global rules and in
+  `windows_tools\AGENTS.md`.
+- Levels: N0 register/value · N1 GUI/CLI component · N2 DDC/CI pipeline ·
+  N3 global state (registry, helper process, caches) · N4 monitor firmware,
+  GPU driver, OS. Declare the level; one hypothesis + prediction at a time,
+  cheapest refuting test first.
+- Mandatory zoom-out triggers: 2 failed attempts at one level; a measurement
+  contradicts the local code; the fix needs magic numbers/sleeps/retries or
+  special cases; works isolated, fails integrated; same symptom elsewhere;
+  previous fix moved the problem. After 3 zoom-outs without progress, stop
+  and hand over the log.
+
 ## Behavior Contracts
 
 - **Startup**: registry value `LightMonitor` under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`; checked writes `"<current exe path>" --service --minimized` (helper + tray UI), unchecked writes `"<current exe path>" --service` (helper only, so saved software color stays applied). The entry is always present and refreshed to the current executable path on launch, preserving the checked/unchecked state from `HKCU\Software\LightMonitor\StartupTray`; legacy entries without that flag are migrated as checked, and the legacy `MonitorControl` value is removed on toggle.
