@@ -19,6 +19,8 @@
 #include <ctype.h>
 #include <math.h>
 
+#include "app_version.h"
+
 #define MAX_PHYS_MONITORS 16
 #define MAX_DISPLAY_MONITORS 16
 #define DESC_LEN 128
@@ -63,7 +65,6 @@ enum {
     ID_INPUT,
     ID_REFRESH,
     ID_QUIT,
-    ID_CONFIG = 110,
     ID_STARTUP = 111,
     ID_MONITOR = 112,
     ID_SW_TEMP = 120,
@@ -74,14 +75,13 @@ enum {
     ID_SW_RESET = 130,
     ID_HEAD_MON = 140,
     ID_HEAD_DRV,
+    ID_TRAY_SHOW_MINI = 150,
     ID_STATUS = 201,
     ID_VALUE_BASE = 301,
     TIMER_APPLY = 1,
-    TIMER_POPUP_APPLY = 2,
     TIMER_TRAY_CLICK = 3,
     WM_TRAYICON = WM_APP + 1,
-    WM_APP_QUIT = WM_APP + 2,
-    POPUP_COUNT = 2
+    WM_APP_QUIT = WM_APP + 2
 };
 
 typedef struct {
@@ -126,17 +126,11 @@ static HWND           g_values[SLIDER_COUNT];
 static HWND           g_status;
 static int            g_dirty[SLIDER_COUNT];
 static HWND           g_main;
-static HWND           g_popup;
-static HWND           g_popup_track[POPUP_COUNT];
-static HWND           g_popup_value[POPUP_COUNT];
-static int            g_popup_dirty[POPUP_COUNT];
 static NOTIFYICONDATAA g_nid;
 static int            g_tray_added;
 static UINT           g_msg_taskbar_created;
 static DWORD          g_last_tray_dblclick_tick;
-static int            g_tray_anchor_x;
-static int            g_tray_anchor_y;
-static int            g_tray_anchor_set;
+static POINT          g_tray_click_pt;
 static HICON          g_icon_big;
 static HICON          g_icon_small;
 
@@ -150,7 +144,7 @@ typedef struct {
 static THEME   T;
 static int     g_dark;
 static int     g_dpi = 96;
-static HFONT   g_font, g_font_small;
+static HFONT   g_font, g_font_strong, g_font_small, g_font_icon, g_font_icon_small;
 static HBRUSH  g_bg_brush, g_card_brush;
 static WNDPROC g_track_proc, g_combo_proc, g_button_proc;
 
@@ -216,9 +210,9 @@ static void dark_control(HWND hwnd)
         fn(hwnd, g_dark ? L"DarkMode_CFD" : L"CFD", NULL);
 }
 
-static HFONT make_font(int px, const char *face)
+static HFONT make_font_weight(int px, int weight, const char *face)
 {
-    HFONT f = CreateFontA(-S(px), 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET,
+    HFONT f = CreateFontA(-S(px), 0, 0, 0, weight, 0, 0, 0, DEFAULT_CHARSET,
                           OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
                           DEFAULT_PITCH, face);
     HDC dc = GetDC(NULL);
@@ -229,11 +223,16 @@ static HFONT make_font(int px, const char *face)
     ReleaseDC(NULL, dc);
     if (lstrcmpiA(actual, face) != 0) { /* Windows 10 */
         DeleteObject(f);
-        f = CreateFontA(-S(px), 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET,
+        f = CreateFontA(-S(px), 0, 0, 0, weight, 0, 0, 0, DEFAULT_CHARSET,
                         OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
                         DEFAULT_PITCH, "Segoe UI");
     }
     return f;
+}
+
+static HFONT make_font(int px, const char *face)
+{
+    return make_font_weight(px, FW_NORMAL, face);
 }
 
 /* Off-screen surface with direct pixel access, for flicker-free smooth shapes. */
@@ -316,13 +315,40 @@ static void boxed(CANVAS *c, int l, int t, int r, int b, int rad, COLORREF fill,
     round_fill(c, l + 1, t + 1, r - 1, b - 1, rad - 1, fill);
 }
 
-static void canvas_text(CANVAS *c, const char *s, RECT rc, UINT fmt, COLORREF color)
+static void canvas_text_font(CANVAS *c, HFONT font, const char *s, RECT rc, UINT fmt,
+                             COLORREF color)
 {
-    HGDIOBJ old = SelectObject(c->dc, g_font);
+    HGDIOBJ old = SelectObject(c->dc, font ? font : g_font);
     SetBkMode(c->dc, TRANSPARENT);
     SetTextColor(c->dc, color);
     DrawTextA(c->dc, s, -1, &rc, fmt | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX);
     SelectObject(c->dc, old);
+}
+
+static void canvas_text(CANVAS *c, const char *s, RECT rc, UINT fmt, COLORREF color)
+{
+    canvas_text_font(c, g_font, s, rc, fmt, color);
+}
+
+static void canvas_text_w(CANVAS *c, HFONT font, const wchar_t *s, RECT rc, UINT fmt,
+                           COLORREF color)
+{
+    HGDIOBJ old = SelectObject(c->dc, font ? font : g_font);
+    SetBkMode(c->dc, TRANSPARENT);
+    SetTextColor(c->dc, color);
+    DrawTextW(c->dc, s, -1, &rc, fmt | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX);
+    SelectObject(c->dc, old);
+}
+
+static COLORREF mix_color(COLORREF a, COLORREF b, double t)
+{
+    int r = (int)(GetRValue(a) + (GetRValue(b) - GetRValue(a)) * t + 0.5);
+    int g = (int)(GetGValue(a) + (GetGValue(b) - GetGValue(a)) * t + 0.5);
+    int bl = (int)(GetBValue(a) + (GetBValue(b) - GetBValue(a)) * t + 0.5);
+    if (r < 0) r = 0; else if (r > 255) r = 255;
+    if (g < 0) g = 0; else if (g > 255) g = 255;
+    if (bl < 0) bl = 0; else if (bl > 255) bl = 255;
+    return RGB(r, g, bl);
 }
 
 static int focus_visible(HWND hwnd)
@@ -474,7 +500,7 @@ static void apply_window_theme(HWND hwnd)
     dwm_set(hwnd, 36, T.text);        /* caption text   */
 }
 
-/* Messages shared by the main window and the tray popup. */
+/* Messages shared by the main window. */
 static int ui_message(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, LRESULT *result)
 {
     *result = 1;
@@ -488,10 +514,7 @@ static int ui_message(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, LRESULT *result
         CANVAS c;
         HDC dc = BeginPaint(hwnd, &ps);
         GetClientRect(hwnd, &rc);
-        if (hwnd == g_popup) {
-            if (canvas_begin(&c, dc, rc.right, rc.bottom, T.card))
-                canvas_end(&c, 0, 0);
-        } else if (canvas_begin(&c, dc, rc.right, rc.bottom, T.bg)) {
+        if (canvas_begin(&c, dc, rc.right, rc.bottom, T.bg)) {
             boxed(&c, S(12), S(8), rc.right - S(12), S(378), S(8), T.card, T.border);
             boxed(&c, S(12), S(386), rc.right - S(12), S(646), S(8), T.card, T.border);
             boxed(&c, S(12), S(654), rc.right - S(12), S(730), S(8), T.card, T.border);
@@ -1312,7 +1335,6 @@ static void startup_refresh_existing(void)
 
 /* Pulls every slider and combo from the monitor. */
 static void update_gain_state(HWND hwnd);
-static void sync_popup_from_main(void);
 
 static int any_unsupported(void)
 {
@@ -1339,7 +1361,6 @@ static void refresh_all(HWND hwnd)
         SendMessageA(input_combo, CB_SETCURSEL, (WPARAM)-1, 0);
         g_ddc_ok = 0;
         update_gain_state(hwnd);
-        sync_popup_from_main();
         set_status("Monitor could not be opened - select another monitor");
         return;
     }
@@ -1404,7 +1425,6 @@ static void refresh_all(HWND hwnd)
         set_status("Ready");
 
     update_gain_state(hwnd);
-    sync_popup_from_main();
 }
 
 static void update_value_label(int index, int value)
@@ -1429,8 +1449,6 @@ static void update_gain_state(HWND hwnd)
             on = on && user_mode;
         EnableWindow(g_trackbars[i], on);
         EnableWindow(g_values[i], on);
-        if (i < POPUP_COUNT && g_popup_track[i])
-            EnableWindow(g_popup_track[i], on);
     }
     HWND preset = GetDlgItem(hwnd, ID_PRESET);
     HWND input = GetDlgItem(hwnd, ID_INPUT);
@@ -1456,50 +1474,6 @@ static void apply_slider(int index)
     set_status(buf);
 }
 
-static void update_popup_label(int index, int value)
-{
-    char buf[16];
-    wsprintfA(buf, "%d", value);
-    SetWindowTextA(g_popup_value[index], buf);
-}
-
-static void sync_popup_from_main(void)
-{
-    if (!g_popup)
-        return;
-    for (int i = 0; i < POPUP_COUNT; i++) {
-        int pos = (int)SendMessageA(g_trackbars[i], TBM_GETPOS, 0, 0);
-        SendMessageA(g_popup_track[i], TBM_SETPOS, TRUE, (LPARAM)pos);
-        if (g_mon_ok && g_ddc_ok && g_slider_supported[i])
-            update_popup_label(i, pos);
-        else
-            SetWindowTextA(g_popup_value[i], "--");
-    }
-}
-
-static void show_tray_summary(void)
-{
-    if (!g_tray_added)
-        return;
-    int brightness = (int)SendMessageA(g_trackbars[0], TBM_GETPOS, 0, 0);
-    int contrast = (int)SendMessageA(g_trackbars[1], TBM_GETPOS, 0, 0);
-    int saturation = g_sw_vals[SW_SAT];
-    NOTIFYICONDATAA nid = g_nid;
-    nid.uFlags = NIF_INFO | NIF_REALTIME;
-    nid.dwInfoFlags = NIIF_INFO;
-    lstrcpynA(nid.szInfoTitle, "LightMonitor", sizeof(nid.szInfoTitle));
-    wsprintfA(nid.szInfo,
-              "Brightness (hardware): %d\nContrast (hardware): %d\nSaturation (software): %d",
-              brightness, contrast, saturation);
-    Shell_NotifyIconA(NIM_MODIFY, &nid);
-}
-
-static void hide_popup(void)
-{
-    if (g_popup && IsWindowVisible(g_popup))
-        ShowWindow(g_popup, SW_HIDE);
-}
-
 static int get_taskbar_work_area(RECT *work)
 {
     HWND taskbar = FindWindowA("Shell_TrayWnd", NULL);
@@ -1513,56 +1487,6 @@ static int get_taskbar_work_area(RECT *work)
         return 1;
     }
     return 0;
-}
-
-static void show_popup(void)
-{
-    if (!g_popup)
-        return;
-
-    for (int i = 0; i < POPUP_COUNT; i++) {
-        if (!g_mon_ok || !g_ddc_ok || !g_slider_supported[i]) {
-            SendMessageA(g_popup_track[i], TBM_SETPOS, TRUE, 0);
-            SetWindowTextA(g_popup_value[i], "--");
-            continue;
-        }
-        DWORD cur = 0;
-        if (vcp_get(sliders[i].code, &cur, NULL)) {
-            int v = cur > 100 ? 100 : (int)cur;
-            SendMessageA(g_popup_track[i], TBM_SETPOS, TRUE, (LPARAM)v);
-            update_popup_label(i, v);
-            SendMessageA(g_trackbars[i], TBM_SETPOS, TRUE, (LPARAM)v);
-            update_value_label(i, v);
-        }
-    }
-
-    RECT work;
-    if (!get_taskbar_work_area(&work)) {
-        work.left = 0;
-        work.top = 0;
-        work.right = GetSystemMetrics(SM_CXSCREEN);
-        work.bottom = GetSystemMetrics(SM_CYSCREEN);
-    }
-
-    RECT rc;
-    GetWindowRect(g_popup, &rc);
-    int w = rc.right - rc.left;
-    int h = rc.bottom - rc.top;
-    int ax = g_tray_anchor_set ? g_tray_anchor_x : work.right - 4;
-    int ay = g_tray_anchor_set ? g_tray_anchor_y : work.bottom - 4;
-    int x = ax - w;
-    int y = ay - h;
-    if (x < work.left)
-        x = work.left;
-    if (y < work.top)
-        y = work.top;
-    if (x + w > work.right)
-        x = work.right - w;
-    if (y + h > work.bottom)
-        y = work.bottom - h;
-
-    SetWindowPos(g_popup, HWND_TOPMOST, x, y, 0, 0, SWP_NOSIZE | SWP_SHOWWINDOW);
-    SetForegroundWindow(g_popup);
 }
 
 static void center_window(HWND hwnd)
@@ -1591,161 +1515,791 @@ static void show_main_window(HWND hwnd)
     SetForegroundWindow(hwnd);
 }
 
-static void show_tray_menu(HWND hwnd)
+/* ---------------- custom tray flyout (original compact layout) ------------ */
+
+enum {
+    TRAY_ROW_OPEN = 1,
+    TRAY_ROW_REFRESH,
+    TRAY_HIT_RESET = 20,
+    TRAY_HIT_CONFIRM_YES,
+    TRAY_HIT_CONFIRM_NO,
+    TRAY_HIT_HW_BASE = 30,
+    TRAY_HIT_SCROLLBAR = 90
+};
+#define QUICK_SLIDER_COUNT 2
+#define TRAY_ROW_MAX 2
+#define TIMER_FLYOUT_APPLY 4
+#define TIMER_FLYOUT_WATCH 5
+
+typedef struct {
+    HWND        hwnd;
+    int         width, height;
+    int         content_h, scroll_y, scroll_max;
+    int         hover;
+    int         chosen;
+    int         done;
+    int         armed;
+    int         dragging;
+    int         scroll_drag_off;
+    int         hw_val[QUICK_SLIDER_COUNT];
+    int         hw_supported[QUICK_SLIDER_COUNT];
+    int         hw_enabled[QUICK_SLIDER_COUNT];
+    int         hw_dirty[QUICK_SLIDER_COUNT];
+    int         reset_on;
+    int         confirm_reset;
+    int         row_id[TRAY_ROW_MAX];
+    const char *row_label[TRAY_ROW_MAX];
+    const wchar_t *row_glyph[TRAY_ROW_MAX];
+    RECT        rc_rows[TRAY_ROW_MAX];
+    int         row_count;
+    char        status[256];
+    RECT        rc_card;
+    RECT        rc_hw_label[QUICK_SLIDER_COUNT];
+    RECT        rc_hw_track[QUICK_SLIDER_COUNT];
+    RECT        rc_hw_hit[QUICK_SLIDER_COUNT];
+    RECT        rc_reset;
+    RECT        rc_confirm_yes, rc_confirm_no;
+} TRAY_FLYOUT;
+
+static int pt_in_rect(const RECT *r, POINT p)
 {
-    HMENU menu = CreatePopupMenu();
-    if (!menu)
-        return;
-
-    AppendMenuA(menu, MF_STRING, ID_CONFIG, "Config");
-    AppendMenuA(menu, MF_SEPARATOR, 0, NULL);
-    AppendMenuA(menu, MF_STRING, ID_QUIT, "Quit");
-
-    POINT pt;
-    GetCursorPos(&pt);
-    RECT work;
-    int x = pt.x;
-    int y = pt.y;
-    if (get_taskbar_work_area(&work)) {
-        if (x > work.right - 4)
-            x = work.right - 4;
-        if (x < work.left + 4)
-            x = work.left + 4;
-        y = work.bottom - 4;
-    }
-    g_tray_anchor_x = x;
-    g_tray_anchor_y = y;
-    g_tray_anchor_set = 1;
-    SetForegroundWindow(hwnd);
-    int cmd = (int)TrackPopupMenuEx(menu,
-                                    TPM_RIGHTBUTTON | TPM_RETURNCMD | TPM_NONOTIFY |
-                                    TPM_BOTTOMALIGN | TPM_RIGHTALIGN,
-                                    x, y, hwnd, NULL);
-    DestroyMenu(menu);
-    PostMessageA(hwnd, WM_NULL, 0, 0);
-
-    if (cmd == ID_CONFIG)
-        show_popup();
-    else if (cmd == ID_QUIT)
-        PostMessageA(hwnd, WM_APP_QUIT, 0, 0);
+    return p.x >= r->left && p.x < r->right && p.y >= r->top && p.y < r->bottom;
 }
 
-static LRESULT CALLBACK popup_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
+static RECT tray_shift_rect(const TRAY_FLYOUT *f, RECT r)
 {
-    LRESULT ui;
-    if (ui_message(hwnd, msg, wp, lp, &ui))
-        return ui;
+    r.top -= f->scroll_y;
+    r.bottom -= f->scroll_y;
+    return r;
+}
 
+static void tray_flyout_sync_status(TRAY_FLYOUT *f)
+{
+    char full[256] = "";
+    if (g_status)
+        GetWindowTextA(g_status, full, sizeof(full));
+    const int transient = strstr(full, " = ") != NULL;
+    const int error = !g_mon_ok || !g_ddc_ok || strstr(full, "fail") ||
+                      strstr(full, "could not") || strstr(full, "No DDC") ||
+                      strstr(full, "not supported") || strstr(full, "did not answer");
+    if (error && !transient)
+        lstrcpynA(f->status, full[0] ? full : "No response", sizeof(f->status));
+    else if (g_mon_ok && g_ddc_ok)
+        lstrcpynA(f->status, any_unsupported() ? "Ready - unsupported controls are disabled" : "Ready",
+                  sizeof(f->status));
+    else
+        lstrcpynA(f->status, "No response", sizeof(f->status));
+}
+
+static void tray_flyout_sync_from_main(TRAY_FLYOUT *f)
+{
+    for (int i = 0; i < QUICK_SLIDER_COUNT; i++) {
+        char vb[16] = "";
+        if (g_values[i])
+            GetWindowTextA(g_values[i], vb, sizeof(vb));
+        const int ok = !(vb[0] == '-' && vb[1] == '-');
+        f->hw_supported[i] = ok;
+        f->hw_val[i] = ok ? atoi(vb) : 0;
+        if (ok && g_trackbars[i]) {
+            int pos = (int)SendMessageA(g_trackbars[i], TBM_GETPOS, 0, 0);
+            if (pos >= 0 && pos <= 100)
+                f->hw_val[i] = pos;
+        }
+        f->hw_enabled[i] = ok && g_trackbars[i] && IsWindowEnabled(g_trackbars[i]);
+        f->hw_dirty[i] = 0;
+    }
+    f->reset_on = f->hw_enabled[0] || f->hw_enabled[1];
+    if (!f->reset_on)
+        f->confirm_reset = 0;
+    tray_flyout_sync_status(f);
+}
+
+static void tray_flyout_layout(TRAY_FLYOUT *f)
+{
+    const int pad = S(14);
+    const int cpad = S(12);
+    f->width = S(324);
+    const int cx0 = pad + cpad, cx1 = f->width - pad - cpad;
+    const int top = pad + S(40) + S(12);
+    int cy = top + S(10) + S(18) + S(16) + S(8);
+    for (int i = 0; i < QUICK_SLIDER_COUNT; i++) {
+        f->rc_hw_label[i] = (RECT){ cx0, cy, cx1, cy + S(18) };
+        f->rc_hw_track[i] = (RECT){ cx0, cy + S(24), cx1, cy + S(30) };
+        f->rc_hw_hit[i] = (RECT){ cx0 - S(4), cy + S(10), cx1 + S(4), cy + S(44) };
+        cy += S(44);
+    }
+    f->rc_reset = (RECT){ cx0, cy + S(6), cx1, cy + S(40) };
+    f->rc_confirm_yes = (RECT){ f->rc_reset.right - S(130), f->rc_reset.top + S(4),
+                                f->rc_reset.right - S(70), f->rc_reset.bottom - S(4) };
+    f->rc_confirm_no = (RECT){ f->rc_reset.right - S(64), f->rc_reset.top + S(4),
+                               f->rc_reset.right - S(4), f->rc_reset.bottom - S(4) };
+    cy += S(40) + cpad;
+    f->rc_card = (RECT){ pad, top, f->width - pad, cy };
+    int y = f->rc_card.bottom + S(10);
+    for (int i = 0; i < f->row_count; i++) {
+        f->rc_rows[i] = (RECT){ pad - S(4), y, f->width - pad + S(4), y + S(38) };
+        y += S(38);
+    }
+    f->content_h = y + S(10);
+    f->height = f->content_h;
+    f->scroll_max = 0;
+    f->scroll_y = 0;
+}
+
+static RECT tray_scroll_thumb(const TRAY_FLYOUT *f)
+{
+    const int top = S(4), bottom = f->height - S(4);
+    int th = (int)((long long)(bottom - top) * f->height / (f->content_h > 0 ? f->content_h : 1));
+    if (th < S(28))
+        th = S(28);
+    if (th > bottom - top)
+        th = bottom - top;
+    const int travel = (bottom - top) - th;
+    const int ty = top + (f->scroll_max > 0 ? (int)((long long)travel * f->scroll_y / f->scroll_max) : 0);
+    return (RECT){ f->width - S(7), ty, f->width - S(3), ty + th };
+}
+
+static int tray_flyout_hit(const TRAY_FLYOUT *f, POINT pt)
+{
+    if (f->scroll_max > 0 && pt.x >= f->width - S(10))
+        return TRAY_HIT_SCROLLBAR;
+    POINT cp = { pt.x, pt.y + f->scroll_y };
+    if (f->reset_on) {
+        if (f->confirm_reset) {
+            if (pt_in_rect(&f->rc_confirm_yes, cp))
+                return TRAY_HIT_CONFIRM_YES;
+            if (pt_in_rect(&f->rc_confirm_no, cp))
+                return TRAY_HIT_CONFIRM_NO;
+        } else if (pt_in_rect(&f->rc_reset, cp)) {
+            return TRAY_HIT_RESET;
+        }
+    }
+    for (int i = 0; i < QUICK_SLIDER_COUNT; i++)
+        if (f->hw_enabled[i] && pt_in_rect(&f->rc_hw_hit[i], cp))
+            return TRAY_HIT_HW_BASE + i;
+    for (int i = 0; i < f->row_count; i++) {
+        if (f->row_id[i] > 0 && pt_in_rect(&f->rc_rows[i], cp))
+            return f->row_id[i];
+    }
+    return -1;
+}
+
+static int tray_slider_x(const RECT *track, int value)
+{
+    const int o = S(7);
+    const int l = track->left + o, r = track->right - o;
+    if (r <= l)
+        return l;
+    if (value < 0) value = 0;
+    if (value > 100) value = 100;
+    return l + (int)((long long)(r - l) * value / 100.0 + 0.5);
+}
+
+static int tray_slider_value(const RECT *track, int x)
+{
+    const int o = S(7);
+    const int l = track->left + o, r = track->right - o;
+    if (r <= l)
+        return 0;
+    double t = (double)(x - l) / (double)(r - l);
+    if (t < 0.0) t = 0.0;
+    if (t > 1.0) t = 1.0;
+    return (int)(t * 100.0 + 0.5);
+}
+
+static void tray_draw_slider(CANVAS *c, const TRAY_FLYOUT *f, RECT lr, RECT tr,
+                             const char *label, const char *val, int supported, int enabled,
+                             int value, int hit_id)
+{
+    const int cy = (tr.top + tr.bottom) / 2;
+    canvas_text_font(c, g_font_small, label,
+                     (RECT){ lr.left, lr.top, lr.right - S(70), lr.bottom },
+                     DT_LEFT, T.text2);
+    canvas_text_font(c, g_font_strong, val,
+                     (RECT){ lr.right - S(70), lr.top, lr.right, lr.bottom },
+                     DT_RIGHT, enabled ? T.text : T.text2);
+    const COLORREF base = supported ? mix_color(T.bg, T.border, 0.7) : T.border;
+    round_fill(c, tr.left, cy - S(2), tr.right, cy + S(2), S(2), base);
+    if (supported) {
+        const int x = tray_slider_x(&tr, value);
+        if (enabled)
+            round_fill(c, tr.left, cy - S(2), x, cy + S(2), S(2), T.accent);
+        const int o = S(7);
+        const int hot = enabled && (f->dragging == hit_id || f->hover == hit_id);
+        const COLORREF edge = hot ? T.accent : (g_dark ? T.border : RGB(204, 204, 204));
+        boxed(c, x - o, cy - o, x + o, cy + o, o, enabled ? T.thumb : T.control, edge);
+    } else {
+        const int o = S(6);
+        const int x = tr.left + o;
+        boxed(c, x - o, cy - o, x + o, cy + o, o, T.control, T.border);
+    }
+}
+
+static void tray_flyout_paint(TRAY_FLYOUT *f, HDC target, int w, int h)
+{
+    CANVAS c;
+    if (!canvas_begin(&c, target, w, h, T.card))
+        return;
+    boxed(&c, 0, 0, w, h, S(12), T.card, T.border);
+    const int saved = SaveDC(c.dc);
+    IntersectClipRect(c.dc, S(1), S(1), w - S(1), h - S(1));
+
+    const int pad = S(14);
+    const int tile = S(32);
+    RECT rTile = tray_shift_rect(f, (RECT){ pad, pad, pad + tile, pad + tile });
+    round_fill(&c, rTile.left, rTile.top, rTile.right, rTile.bottom, S(8), T.accent);
+    canvas_text_w(&c, g_font_icon, L"\uE7F4", rTile, DT_CENTER, T.on_accent);
+    const int tx = pad + tile + S(10);
+    canvas_text_font(&c, g_font_strong, "LightMonitor",
+                     tray_shift_rect(f, (RECT){ tx, pad + S(1), w - pad, pad + S(20) }),
+                     DT_LEFT, T.text);
+    canvas_text_font(&c, g_font_small, "v" LIGHTMONITOR_VERSION_ANSI,
+                     tray_shift_rect(f, (RECT){ tx, pad + S(19), w - pad, pad + S(34) }),
+                     DT_LEFT, T.text2);
+
+    const int cpad = S(12);
+    const int cx0 = pad + cpad, cx1 = f->width - pad - cpad;
+    RECT card = tray_shift_rect(f, f->rc_card);
+    boxed(&c, card.left, card.top, card.right, card.bottom, S(8), T.bg, T.border);
+    const int top = f->rc_card.top;
+    canvas_text_w(&c, g_font_icon_small, L"\uE7F4",
+                  tray_shift_rect(f, (RECT){ cx0, top + S(10), cx0 + S(18), top + S(28) }),
+                  DT_CENTER, T.accent);
+    canvas_text_font(&c, g_font_strong,
+                     g_monitor_name[0] ? g_monitor_name : "Monitor",
+                     tray_shift_rect(f, (RECT){ cx0 + S(22), top + S(10), cx1, top + S(28) }),
+                     DT_LEFT | DT_END_ELLIPSIS, T.text);
+    const int status_err = strstr(f->status, "fail") || strstr(f->status, "could not") ||
+                           strstr(f->status, "No DDC") || strstr(f->status, "not supported");
+    canvas_text_font(&c, g_font_small, f->status,
+                     tray_shift_rect(f, (RECT){ cx0, top + S(28), cx1, top + S(44) }),
+                     DT_LEFT | DT_END_ELLIPSIS, status_err ? T.accent : T.text2);
+
+    for (int i = 0; i < QUICK_SLIDER_COUNT; i++) {
+        char val[16] = "--";
+        if (f->hw_supported[i])
+            wsprintfA(val, "%d%%", f->hw_val[i]);
+        tray_draw_slider(&c, f,
+                         tray_shift_rect(f, f->rc_hw_label[i]),
+                         tray_shift_rect(f, f->rc_hw_track[i]),
+                         sliders[i].label, val, f->hw_supported[i], f->hw_enabled[i],
+                         f->hw_val[i], TRAY_HIT_HW_BASE + i);
+    }
+
+    const RECT rb = tray_shift_rect(f, f->rc_reset);
+    if (f->reset_on && f->confirm_reset) {
+        boxed(&c, rb.left, rb.top, rb.right, rb.bottom, S(6), T.control, T.border);
+        const RECT yes = tray_shift_rect(f, f->rc_confirm_yes);
+        const RECT no = tray_shift_rect(f, f->rc_confirm_no);
+        canvas_text_font(&c, g_font, "Are you sure?",
+                         (RECT){ rb.left + S(10), rb.top, yes.left - S(4), rb.bottom },
+                         DT_LEFT | DT_END_ELLIPSIS, T.text);
+        const COLORREF yfill = f->hover == TRAY_HIT_CONFIRM_YES
+                                   ? mix_color(T.accent, RGB(255, 255, 255), 0.14)
+                                   : T.accent;
+        round_fill(&c, yes.left, yes.top, yes.right, yes.bottom, S(5), yfill);
+        canvas_text_font(&c, g_font_strong, "Yes", yes, DT_CENTER, T.on_accent);
+        const int no_hot = f->hover == TRAY_HIT_CONFIRM_NO;
+        boxed(&c, no.left, no.top, no.right, no.bottom, S(5),
+              no_hot ? T.hover : T.bg, no_hot ? T.accent : T.border);
+        canvas_text_font(&c, g_font_strong, "No", no, DT_CENTER, T.text);
+    } else {
+        if (f->reset_on) {
+            const COLORREF fill = f->hover == TRAY_HIT_RESET
+                                      ? mix_color(T.accent, RGB(255, 255, 255), 0.14)
+                                      : T.accent;
+            round_fill(&c, rb.left, rb.top, rb.right, rb.bottom, S(6), fill);
+        } else {
+            round_fill(&c, rb.left, rb.top, rb.right, rb.bottom, S(6), T.border);
+            round_fill(&c, rb.left + 1, rb.top + 1, rb.right - 1, rb.bottom - 1, S(5), T.control);
+        }
+        canvas_text_font(&c, g_font_strong, "Reset brightness & contrast", rb, DT_CENTER,
+                         f->reset_on ? T.on_accent : T.text2);
+    }
+
+    for (int i = 0; i < f->row_count; i++) {
+        const int id = f->row_id[i];
+        const RECT r = tray_shift_rect(f, f->rc_rows[i]);
+        const int hot = f->hover == id;
+        if (hot) {
+            round_fill(&c, r.left, r.top + S(1), r.right, r.bottom - S(1), S(6),
+                       mix_color(T.card, T.text, g_dark ? 0.10 : 0.05));
+        }
+        if (f->row_glyph[i] && *f->row_glyph[i])
+            canvas_text_w(&c, g_font_icon_small, f->row_glyph[i],
+                          (RECT){ r.left + S(10), r.top, r.left + S(34), r.bottom },
+                          DT_CENTER, T.text2);
+        canvas_text_font(&c, g_font, f->row_label[i],
+                         (RECT){ r.left + S(40), r.top, r.right - S(10), r.bottom },
+                         DT_LEFT | DT_END_ELLIPSIS, T.text);
+    }
+
+    RestoreDC(c.dc, saved);
+    if (f->scroll_max > 0) {
+        round_fill(&c, w - S(6), S(4), w - S(2), h - S(4), S(2),
+                   mix_color(T.card, T.border, 0.6));
+        RECT th = tray_scroll_thumb(f);
+        round_fill(&c, th.left, th.top, th.right, th.bottom, S(2),
+                   mix_color(T.text2, T.card, 0.25));
+    }
+    canvas_end(&c, 0, 0);
+}
+
+static void tray_flyout_flush(TRAY_FLYOUT *f)
+{
+    for (int i = 0; i < QUICK_SLIDER_COUNT; i++) {
+        if (!f->hw_dirty[i])
+            continue;
+        f->hw_dirty[i] = 0;
+        SendMessageA(g_trackbars[i], TBM_SETPOS, TRUE, (LPARAM)f->hw_val[i]);
+        update_value_label(i, f->hw_val[i]);
+        apply_slider(i);
+    }
+    tray_flyout_sync_status(f);
+}
+
+static void tray_flyout_set_hw(TRAY_FLYOUT *f, HWND hwnd, int i, int x)
+{
+    if (!f->hw_enabled[i])
+        return;
+    const int v = tray_slider_value(&f->rc_hw_track[i], x);
+    if (v != f->hw_val[i]) {
+        f->hw_val[i] = v;
+        SendMessageA(g_trackbars[i], TBM_SETPOS, TRUE, (LPARAM)v);
+        update_value_label(i, v);
+        f->hw_dirty[i] = 1;
+        SetTimer(hwnd, TIMER_FLYOUT_APPLY, 120, NULL);
+        InvalidateRect(hwnd, NULL, FALSE);
+    }
+}
+
+static void tray_flyout_reset(TRAY_FLYOUT *f)
+{
+    if (!f->reset_on)
+        return;
+    f->confirm_reset = 0;
+    int changed = 0;
+    for (int i = 0; i < QUICK_SLIDER_COUNT; i++) {
+        if (!f->hw_enabled[i])
+            continue;
+        f->hw_val[i] = 50;
+        SendMessageA(g_trackbars[i], TBM_SETPOS, TRUE, (LPARAM)50);
+        update_value_label(i, 50);
+        apply_slider(i);
+        changed = 1;
+    }
+    f->hw_dirty[0] = 0;
+    f->hw_dirty[1] = 0;
+    if (!changed)
+        set_status("Control not supported by this monitor");
+    tray_flyout_sync_from_main(f);
+}
+
+static void tray_flyout_scroll_set(TRAY_FLYOUT *f, int y)
+{
+    if (y < 0) y = 0;
+    if (y > f->scroll_max) y = f->scroll_max;
+    f->scroll_y = y;
+}
+
+static void tray_flyout_scroll_drag(TRAY_FLYOUT *f, int mouse_y)
+{
+    const int top = S(4), bottom = f->height - S(4);
+    RECT th = tray_scroll_thumb(f);
+    const int th_h = th.bottom - th.top;
+    const int travel = (bottom - top) - th_h;
+    if (travel <= 0 || f->scroll_max <= 0) {
+        f->scroll_y = 0;
+        return;
+    }
+    int ny = mouse_y - f->scroll_drag_off - top;
+    if (ny < 0) ny = 0;
+    if (ny > travel) ny = travel;
+    f->scroll_y = (int)((long long)ny * f->scroll_max / travel);
+}
+
+static LRESULT CALLBACK tray_flyout_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
+{
+    TRAY_FLYOUT *f = (TRAY_FLYOUT *)GetWindowLongPtrA(hwnd, GWLP_USERDATA);
+    if (msg == WM_NCCREATE) {
+        CREATESTRUCTA *cs = (CREATESTRUCTA *)lp;
+        f = (TRAY_FLYOUT *)cs->lpCreateParams;
+        f->hwnd = hwnd;
+        SetWindowLongPtrA(hwnd, GWLP_USERDATA, (LONG_PTR)f);
+        return TRUE;
+    }
+    if (!f)
+        return DefWindowProcA(hwnd, msg, wp, lp);
     switch (msg) {
+    case WM_NCHITTEST:
+        return HTCLIENT;
+    case WM_SETCURSOR:
+        SetCursor(LoadCursorA(NULL, IDC_ARROW));
+        return TRUE;
+    case WM_ERASEBKGND:
+        return 1;
     case WM_ACTIVATE:
-        if (LOWORD(wp) == WA_INACTIVE)
-            hide_popup();
-        return 0;
-
-    case WM_HSCROLL:
-        for (int i = 0; i < POPUP_COUNT; i++) {
-            if ((HWND)lp == g_popup_track[i]) {
-                int pos = (int)SendMessageA(g_popup_track[i], TBM_GETPOS, 0, 0);
-                int snapped = ((pos + 5) / 10) * 10;
-                if (snapped != pos) {
-                    SendMessageA(g_popup_track[i], TBM_SETPOS, TRUE, (LPARAM)snapped);
-                    pos = snapped;
-                }
-                update_popup_label(i, pos);
-                g_popup_dirty[i] = 1;
-                SetTimer(hwnd, TIMER_POPUP_APPLY, 120, NULL);
-                break;
-            }
+        if (f->armed && LOWORD(wp) == WA_INACTIVE && !f->done) {
+            f->done = 1;
+            PostMessageA(hwnd, WM_CLOSE, 0, 0);
         }
         return 0;
-
-    case WM_TIMER:
-        if (wp == TIMER_POPUP_APPLY) {
-            KillTimer(hwnd, TIMER_POPUP_APPLY);
-            for (int i = 0; i < POPUP_COUNT; i++) {
-                if (g_popup_dirty[i]) {
-                    int value;
-                    char buf[96];
-                    g_popup_dirty[i] = 0;
-                    if (!g_mon_ok || !g_ddc_ok || !g_slider_supported[i]) {
-                        set_status("Control not supported by this monitor");
-                        continue;
-                    }
-                    value = (int)SendMessageA(g_popup_track[i], TBM_GETPOS, 0, 0);
-                    if (vcp_set(sliders[i].code, (DWORD)value)) {
-                        SendMessageA(g_trackbars[i], TBM_SETPOS, TRUE, (LPARAM)value);
-                        update_value_label(i, value);
-                        wsprintfA(buf, "%s = %d", sliders[i].label, value);
-                    } else {
-                        wsprintfA(buf, "%s failed - check DDC/CI", sliders[i].label);
-                    }
-                    set_status(buf);
-                }
-            }
+    case WM_CAPTURECHANGED:
+        if (f->armed && !f->done && (HWND)lp != hwnd) {
+            f->done = 1;
+            PostMessageA(hwnd, WM_CLOSE, 0, 0);
         }
         return 0;
-
-    case WM_COMMAND:
-        if (LOWORD(wp) == ID_QUIT) {
-            PostMessageA(g_main, WM_APP_QUIT, 0, 0);
+    case WM_PAINT: {
+        PAINTSTRUCT ps;
+        RECT rc;
+        HDC dc = BeginPaint(hwnd, &ps);
+        GetClientRect(hwnd, &rc);
+        tray_flyout_paint(f, dc, rc.right - rc.left, rc.bottom - rc.top);
+        EndPaint(hwnd, &ps);
+        return 0;
+    }
+    case WM_MOUSEMOVE: {
+        SetCursor(LoadCursorA(NULL, IDC_ARROW));
+        POINT pt = { (short)LOWORD(lp), (short)HIWORD(lp) };
+        if (f->dragging == TRAY_HIT_SCROLLBAR) {
+            tray_flyout_scroll_drag(f, pt.y);
+            InvalidateRect(hwnd, NULL, FALSE);
             return 0;
         }
+        if (f->dragging >= TRAY_HIT_HW_BASE && f->dragging < TRAY_HIT_HW_BASE + QUICK_SLIDER_COUNT) {
+            tray_flyout_set_hw(f, hwnd, f->dragging - TRAY_HIT_HW_BASE, pt.x);
+            return 0;
+        }
+        const int hit = tray_flyout_hit(f, pt);
+        if (hit != f->hover) {
+            f->hover = hit;
+            InvalidateRect(hwnd, NULL, FALSE);
+        }
+        return 0;
+    }
+    case WM_LBUTTONDOWN: {
+        POINT pt = { (short)LOWORD(lp), (short)HIWORD(lp) };
+        const int hit = tray_flyout_hit(f, pt);
+        if (hit == TRAY_HIT_SCROLLBAR) {
+            RECT th = tray_scroll_thumb(f);
+            if (pt_in_rect(&th, pt)) {
+                f->scroll_drag_off = pt.y - th.top;
+            } else {
+                f->scroll_drag_off = (th.bottom - th.top) / 2;
+                tray_flyout_scroll_drag(f, pt.y);
+            }
+            f->dragging = TRAY_HIT_SCROLLBAR;
+            SetCapture(hwnd);
+            InvalidateRect(hwnd, NULL, FALSE);
+            return 0;
+        }
+        if (hit >= TRAY_HIT_HW_BASE && hit < TRAY_HIT_HW_BASE + QUICK_SLIDER_COUNT) {
+            const int i = hit - TRAY_HIT_HW_BASE;
+            if (f->hw_enabled[i]) {
+                f->dragging = hit;
+                tray_flyout_set_hw(f, hwnd, i, pt.x);
+                SetCapture(hwnd);
+            }
+        }
+        return 0;
+    }
+    case WM_RBUTTONUP:
+    case WM_MBUTTONUP:
+    case WM_LBUTTONUP: {
+        POINT pt = { (short)LOWORD(lp), (short)HIWORD(lp) };
+        RECT cr;
+        GetClientRect(hwnd, &cr);
+        if (msg != WM_LBUTTONUP) {
+            if (!pt_in_rect(&cr, pt) && !f->done) {
+                f->done = 1;
+                PostMessageA(hwnd, WM_CLOSE, 0, 0);
+            }
+            return 0;
+        }
+        if (f->dragging == TRAY_HIT_SCROLLBAR) {
+            f->dragging = 0;
+            return 0;
+        }
+        if (f->dragging >= TRAY_HIT_HW_BASE && f->dragging < TRAY_HIT_HW_BASE + QUICK_SLIDER_COUNT) {
+            const int i = f->dragging - TRAY_HIT_HW_BASE;
+            tray_flyout_set_hw(f, hwnd, i, pt.x);
+            KillTimer(hwnd, TIMER_FLYOUT_APPLY);
+            tray_flyout_flush(f);
+            f->dragging = 0;
+            InvalidateRect(hwnd, NULL, FALSE);
+            return 0;
+        }
+        if (!pt_in_rect(&cr, pt)) {
+            f->done = 1;
+            PostMessageA(hwnd, WM_CLOSE, 0, 0);
+            return 0;
+        }
+        const int hit = tray_flyout_hit(f, pt);
+        if (f->confirm_reset) {
+            if (hit == TRAY_HIT_CONFIRM_YES)
+                tray_flyout_reset(f);
+            else
+                f->confirm_reset = 0;
+            InvalidateRect(hwnd, NULL, FALSE);
+        } else if (hit == TRAY_HIT_RESET) {
+            if (f->reset_on) {
+                f->confirm_reset = 1;
+                InvalidateRect(hwnd, NULL, FALSE);
+            }
+        } else if (hit == TRAY_ROW_REFRESH) {
+            refresh_all(g_main);
+            tray_flyout_sync_from_main(f);
+            InvalidateRect(hwnd, NULL, FALSE);
+        } else if (hit > 0) {
+            f->chosen = hit;
+            f->done = 1;
+            PostMessageA(hwnd, WM_CLOSE, 0, 0);
+        }
+        return 0;
+    }
+    case WM_MOUSEWHEEL: {
+        POINT pt = { (short)LOWORD(lp), (short)HIWORD(lp) };
+        ScreenToClient(hwnd, &pt);
+        const int delta = GET_WHEEL_DELTA_WPARAM(wp);
+        const int hit = tray_flyout_hit(f, pt);
+        if (hit >= TRAY_HIT_HW_BASE && hit < TRAY_HIT_HW_BASE + QUICK_SLIDER_COUNT) {
+            const int i = hit - TRAY_HIT_HW_BASE;
+            if (f->hw_enabled[i]) {
+                int v = f->hw_val[i] + (delta > 0 ? 2 : -2);
+                if (v < 0) v = 0;
+                if (v > 100) v = 100;
+                f->hw_val[i] = v;
+                SendMessageA(g_trackbars[i], TBM_SETPOS, TRUE, (LPARAM)v);
+                update_value_label(i, v);
+                f->hw_dirty[i] = 1;
+                tray_flyout_flush(f);
+                InvalidateRect(hwnd, NULL, FALSE);
+                return 0;
+            }
+        }
+        if (f->scroll_max > 0) {
+            tray_flyout_scroll_set(f, f->scroll_y + (delta > 0 ? -S(48) : S(48)));
+            InvalidateRect(hwnd, NULL, FALSE);
+        }
+        return 0;
+    }
+    case WM_TIMER:
+        if (wp == TIMER_FLYOUT_APPLY) {
+            KillTimer(hwnd, TIMER_FLYOUT_APPLY);
+            tray_flyout_flush(f);
+            InvalidateRect(hwnd, NULL, FALSE);
+        } else if (wp == TIMER_FLYOUT_WATCH) {
+            if (f->armed && !f->done && GetForegroundWindow() != hwnd && GetCapture() != hwnd) {
+                f->done = 1;
+                PostMessageA(hwnd, WM_CLOSE, 0, 0);
+            }
+        }
+        return 0;
+    case WM_KEYDOWN:
+        if (wp == VK_ESCAPE) {
+            if (f->confirm_reset) {
+                f->confirm_reset = 0;
+                InvalidateRect(hwnd, NULL, FALSE);
+            } else {
+                f->done = 1;
+                PostMessageA(hwnd, WM_CLOSE, 0, 0);
+            }
+        } else if (wp == VK_UP || wp == VK_PRIOR) {
+            tray_flyout_scroll_set(f, f->scroll_y - (wp == VK_PRIOR ? S(200) : S(48)));
+            InvalidateRect(hwnd, NULL, FALSE);
+        } else if (wp == VK_DOWN || wp == VK_NEXT) {
+            tray_flyout_scroll_set(f, f->scroll_y + (wp == VK_NEXT ? S(200) : S(48)));
+            InvalidateRect(hwnd, NULL, FALSE);
+        } else if (wp == VK_HOME) {
+            tray_flyout_scroll_set(f, 0);
+            InvalidateRect(hwnd, NULL, FALSE);
+        } else if (wp == VK_END) {
+            tray_flyout_scroll_set(f, f->scroll_max);
+            InvalidateRect(hwnd, NULL, FALSE);
+        }
+        return 0;
+    case WM_CLOSE:
+        f->done = 1;
+        ReleaseCapture();
+        DestroyWindow(hwnd);
+        return 0;
+    case WM_DESTROY:
+        KillTimer(hwnd, TIMER_FLYOUT_APPLY);
+        KillTimer(hwnd, TIMER_FLYOUT_WATCH);
+        f->done = 1;
         return 0;
     }
     return DefWindowProcA(hwnd, msg, wp, lp);
 }
 
-static HWND create_popup(HWND owner)
+static int show_tray_flyout(HWND owner, POINT anchor)
 {
-    HINSTANCE inst = (HINSTANCE)GetWindowLongPtrA(owner, GWLP_HINSTANCE);
-    WNDCLASSA wc;
-    memset(&wc, 0, sizeof(wc));
-    wc.lpfnWndProc = popup_proc;
-    wc.hInstance = inst;
-    wc.hCursor = LoadCursorA(NULL, IDC_ARROW);
-    wc.hbrBackground = NULL;
-    wc.lpszClassName = "LightMonitorPopup";
-    if (!RegisterClassA(&wc))
-        return NULL;
-
-    HWND hwnd = CreateWindowExA(WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
-                                wc.lpszClassName, "LightMonitor",
-                                WS_POPUP | WS_CLIPCHILDREN,
-                                0, 0, S(320), S(178), NULL, NULL, inst, NULL);
-    if (!hwnd)
-        return NULL;
-    if (!dwm_set(hwnd, 33, 2)) /* rounded corners; plain border before Windows 11 */
-        SetWindowLongPtrA(hwnd, GWL_STYLE, GetWindowLongPtrA(hwnd, GWL_STYLE) | WS_BORDER);
-
-    int y = 12;
-    for (int i = 0; i < POPUP_COUNT; i++) {
-        CreateWindowExA(0, "STATIC", sliders[i].label, WS_CHILD | WS_VISIBLE,
-                        S(18), S(y), S(190), S(20), hwnd, NULL, inst, NULL);
-        g_popup_value[i] = CreateWindowExA(0, "STATIC", "0",
-                                           WS_CHILD | WS_VISIBLE | SS_RIGHT,
-                                           S(232), S(y), S(70), S(20), hwnd, NULL, inst, NULL);
-        g_popup_track[i] = CreateWindowExA(0, TRACKBAR_CLASSA, NULL,
-                                           WS_CHILD | WS_VISIBLE | TBS_HORZ | TBS_AUTOTICKS |
-                                           TBS_FIXEDLENGTH,
-                                           S(10), S(y + 22), S(300), S(30), hwnd,
-                                           (HMENU)(INT_PTR)(ID_VALUE_BASE + 100 + i), inst, NULL);
-        SendMessageA(g_popup_track[i], TBM_SETTHUMBLENGTH, S(20), 0);
-        SendMessageA(g_popup_track[i], TBM_SETRANGE, TRUE, MAKELONG(0, 100));
-        SendMessageA(g_popup_track[i], TBM_SETTICFREQ, 10, 0);
-        SendMessageA(g_popup_track[i], TBM_SETLINESIZE, 0, 10);
-        SendMessageA(g_popup_track[i], TBM_SETPAGESIZE, 0, 10);
-        g_track_proc = subclass(g_popup_track[i], track_proc);
-        y += 60;
+    static int registered;
+    static int open;
+    if (open)
+        return 0;
+    const char *cls = "LightMonitorTrayFlyout";
+    if (!registered) {
+        WNDCLASSEXA wc;
+        memset(&wc, 0, sizeof(wc));
+        wc.cbSize = sizeof(wc);
+        wc.style = CS_HREDRAW | CS_VREDRAW;
+        wc.lpfnWndProc = tray_flyout_proc;
+        wc.hInstance = GetModuleHandleA(NULL);
+        wc.hCursor = LoadCursorA(NULL, IDC_ARROW);
+        wc.lpszClassName = cls;
+        if (!RegisterClassExA(&wc))
+            return 0;
+        registered = 1;
     }
 
-    HWND quit = CreateWindowExA(0, "BUTTON", "Quit", WS_CHILD | WS_VISIBLE | BS_OWNERDRAW,
-                                S(320 - 18 - 84), S(y + 4), S(84), S(30), hwnd,
-                                (HMENU)(INT_PTR)ID_QUIT, inst, NULL);
-    g_button_proc = subclass(quit, button_proc);
+    TRAY_FLYOUT f;
+    memset(&f, 0, sizeof(f));
+    f.hover = -1;
+    f.dragging = 0;
+    f.row_id[0] = TRAY_ROW_OPEN;
+    f.row_label[0] = "Open LightMonitor";
+    f.row_glyph[0] = L"\uE8A7";
+    f.row_id[1] = TRAY_ROW_REFRESH;
+    f.row_label[1] = "Refresh";
+    f.row_glyph[1] = L"\uE72C";
+    f.row_count = 2;
+    tray_flyout_layout(&f);
+    tray_flyout_sync_from_main(&f);
 
-    for (HWND child = GetWindow(hwnd, GW_CHILD); child; child = GetWindow(child, GW_HWNDNEXT))
-        SendMessageA(child, WM_SETFONT, (WPARAM)g_font, TRUE);
-    return hwnd;
+    RECT work;
+    HMONITOR mon = MonitorFromPoint(anchor, MONITOR_DEFAULTTONEAREST);
+    MONITORINFO mi;
+    mi.cbSize = sizeof(mi);
+    if (GetMonitorInfoA(mon, &mi)) {
+        work = mi.rcWork;
+    } else if (!get_taskbar_work_area(&work)) {
+        work.left = 0;
+        work.top = 0;
+        work.right = GetSystemMetrics(SM_CXSCREEN);
+        work.bottom = GetSystemMetrics(SM_CYSCREEN);
+    }
+    int max_h = (work.bottom - work.top) - S(24);
+    if (max_h < S(200))
+        max_h = work.bottom - work.top;
+    if (f.height > max_h) {
+        f.height = max_h;
+        f.scroll_max = f.content_h - f.height;
+        f.scroll_y = 0;
+    }
+
+    (void)owner;
+    HWND hwnd = CreateWindowExA(WS_EX_TOOLWINDOW, cls, "LightMonitor", WS_POPUP | WS_CLIPCHILDREN,
+                                0, 0, f.width, f.height, NULL, NULL, GetModuleHandleA(NULL), &f);
+    if (!hwnd)
+        return 0;
+    open = 1;
+    HRGN rgn = CreateRoundRectRgn(0, 0, f.width + 1, f.height + 1, S(24), S(24));
+    if (rgn)
+        SetWindowRgn(hwnd, rgn, TRUE);
+
+    const int margin = S(8);
+    int x = work.right - f.width - margin;
+    int y = work.bottom - f.height - margin;
+    if (x < work.left)
+        x = work.left;
+    if (x + f.width > work.right)
+        x = work.right - f.width;
+    if (y < work.top)
+        y = work.top;
+    if (y + f.height > work.bottom)
+        y = work.bottom - f.height;
+
+    SetWindowPos(hwnd, HWND_TOPMOST, x, y, f.width, f.height, SWP_SHOWWINDOW);
+    SetForegroundWindow(hwnd);
+    SetFocus(hwnd);
+    SetCapture(hwnd);
+    f.armed = 1;
+    SetTimer(hwnd, TIMER_FLYOUT_WATCH, 200, NULL);
+    InvalidateRect(hwnd, NULL, FALSE);
+    UpdateWindow(hwnd);
+
+    MSG msg;
+    int saw_quit = 0;
+    UINT quit_code = 0;
+    while (!f.done) {
+        const BOOL got = GetMessageA(&msg, NULL, 0, 0);
+        if (got <= 0) {
+            if (got == 0) {
+                saw_quit = 1;
+                quit_code = (UINT)msg.wParam;
+            }
+            break;
+        }
+        TranslateMessage(&msg);
+        DispatchMessageA(&msg);
+    }
+    ReleaseCapture();
+    if (IsWindow(hwnd))
+        DestroyWindow(hwnd);
+    open = 0;
+    if (saw_quit)
+        PostQuitMessage((int)quit_code);
+    return f.chosen;
+}
+
+static int tray_mini_enabled(void)
+{
+    DWORD value = 1, size = sizeof(value);
+    RegGetValueA(HKEY_CURRENT_USER, kAppKey, "TrayMiniLayout", RRF_RT_REG_DWORD, NULL,
+                 &value, &size);
+    return value != 0;
+}
+
+static void tray_mini_set(int enabled)
+{
+    HKEY key = NULL;
+    if (RegCreateKeyExA(HKEY_CURRENT_USER, kAppKey, 0, NULL, 0, KEY_SET_VALUE, NULL,
+                        &key, NULL) != ERROR_SUCCESS)
+        return;
+    DWORD value = enabled ? 1 : 0;
+    RegSetValueExA(key, "TrayMiniLayout", 0, REG_DWORD, (const BYTE *)&value, sizeof(value));
+    RegCloseKey(key);
+}
+
+static void show_tray_flyout_choice(HWND hwnd, POINT anchor)
+{
+    const int was_hidden = !IsWindowVisible(hwnd);
+    const int was_iconic = IsIconic(hwnd);
+    int chosen = show_tray_flyout(hwnd, anchor);
+    if (chosen == TRAY_ROW_OPEN) {
+        show_main_window(hwnd);
+        return;
+    }
+    if (was_hidden && IsWindowVisible(hwnd))
+        ShowWindow(hwnd, SW_HIDE);
+    else if (was_iconic && !IsIconic(hwnd))
+        ShowWindow(hwnd, SW_MINIMIZE);
+    if (chosen == TRAY_ROW_REFRESH)
+        refresh_all(hwnd);
+}
+
+static void show_tray_context_menu(HWND hwnd)
+{
+    HMENU menu = CreatePopupMenu();
+    if (!menu)
+        return;
+    AppendMenuA(menu, MF_STRING | (tray_mini_enabled() ? MF_CHECKED : MF_UNCHECKED),
+                ID_TRAY_SHOW_MINI, "Show quick panel");
+    AppendMenuA(menu, MF_SEPARATOR, 0, NULL);
+    AppendMenuA(menu, MF_STRING, ID_QUIT, "Quit");
+    POINT pt;
+    GetCursorPos(&pt);
+    SetForegroundWindow(hwnd);
+    int cmd = (int)TrackPopupMenuEx(menu, TPM_RIGHTBUTTON | TPM_RETURNCMD | TPM_NONOTIFY,
+                                    pt.x, pt.y, hwnd, NULL);
+    DestroyMenu(menu);
+    PostMessageA(hwnd, WM_NULL, 0, 0);
+    if (cmd == ID_TRAY_SHOW_MINI)
+        tray_mini_set(!tray_mini_enabled());
+    else if (cmd == ID_QUIT)
+        PostMessageA(hwnd, WM_APP_QUIT, 0, 0);
 }
 
 static void add_tray_icon(HWND hwnd)
@@ -1922,7 +2476,6 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     case WM_CREATE:
         g_main = hwnd;
         create_controls(hwnd);
-        g_popup = create_popup(hwnd);
         add_tray_icon(hwnd);
         refresh_all(hwnd);
         if (!apply_software_color(-1)) {
@@ -1938,7 +2491,6 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 
     case WM_SYSCOMMAND:
         if ((wp & 0xFFF0) == SC_MINIMIZE) {
-            hide_popup();
             ShowWindow(hwnd, SW_HIDE);
             return 0;
         }
@@ -1978,8 +2530,8 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     case WM_TIMER:
         if (wp == TIMER_TRAY_CLICK) {
             KillTimer(hwnd, TIMER_TRAY_CLICK);
-            hide_popup();
-            show_tray_summary();
+            if (tray_mini_enabled())
+                show_tray_flyout_choice(hwnd, g_tray_click_pt);
             return 0;
         }
         if (wp == TIMER_APPLY) {
@@ -1997,7 +2549,6 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                         set_status("Software color change failed");
                 }
             }
-            sync_popup_from_main();
         }
         return 0;
 
@@ -2009,12 +2560,8 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             int sel = (int)SendMessageA(GetDlgItem(hwnd, ID_MONITOR), CB_GETCURSEL, 0, 0);
             if (sel >= 0 && sel < g_mon_info_count) {
                 KillTimer(hwnd, TIMER_APPLY);
-                if (g_popup)
-                    KillTimer(g_popup, TIMER_POPUP_APPLY);
                 for (int i = 0; i < SLIDER_COUNT; i++)
                     g_dirty[i] = 0;
-                for (int i = 0; i < POPUP_COUNT; i++)
-                    g_popup_dirty[i] = 0;
                 g_selected_mon = sel;
                 save_selected_monitor();
                 open_monitor(sel);
@@ -2098,8 +2645,10 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     case WM_TRAYICON:
         switch (LOWORD(lp)) {
         case WM_LBUTTONUP:
-            if (GetTickCount() - g_last_tray_dblclick_tick > GetDoubleClickTime())
+            if (GetTickCount() - g_last_tray_dblclick_tick > (DWORD)GetDoubleClickTime()) {
+                GetCursorPos(&g_tray_click_pt);
                 SetTimer(hwnd, TIMER_TRAY_CLICK, GetDoubleClickTime(), NULL);
+            }
             break;
         case WM_LBUTTONDBLCLK:
             KillTimer(hwnd, TIMER_TRAY_CLICK);
@@ -2109,8 +2658,7 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         case WM_RBUTTONUP:
         case WM_CONTEXTMENU:
             KillTimer(hwnd, TIMER_TRAY_CLICK);
-            hide_popup();
-            show_tray_menu(hwnd);
+            show_tray_context_menu(hwnd);
             break;
         }
         return 0;
@@ -2129,17 +2677,12 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     }
 
     case WM_CLOSE:
-        hide_popup();
         ShowWindow(hwnd, SW_HIDE);
         return 0;
 
     case WM_DESTROY:
         release_monitor_handle();
         remove_tray_icon();
-        if (g_popup) {
-            DestroyWindow(g_popup);
-            g_popup = NULL;
-        }
         PostQuitMessage(0);
         return 0;
     }
@@ -2194,8 +2737,10 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmdline, int show)
 {
     (void)prev;
     int want_service = cmdline && strstr(cmdline, "--service") != NULL;
-    int start_hidden = cmdline && strstr(cmdline, "--minimized") != NULL;
-    if (want_service && !start_hidden)
+    int explicit_window = cmdline && strstr(cmdline, "--window") != NULL;
+    int explicit_minimized = cmdline && strstr(cmdline, "--minimized") != NULL;
+    int start_hidden = !explicit_window;
+    if (want_service && !explicit_minimized)
         return run_color_service();
 
     /* Single UI instance: a second launch restores the running window
@@ -2203,7 +2748,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmdline, int show)
     HANDLE ui_mutex = CreateMutexA(NULL, TRUE, UI_INSTANCE_MUTEX);
     if (ui_mutex && GetLastError() == ERROR_ALREADY_EXISTS) {
         CloseHandle(ui_mutex);
-        if (!start_hidden) {
+        if (!explicit_minimized) {
             HWND existing = NULL;
             for (int i = 0; i < 50 && !(existing = FindWindowA("LightMonitorWindow", NULL)); i++)
                 Sleep(10);
@@ -2219,7 +2764,10 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmdline, int show)
     ReleaseDC(NULL, screen);
     load_theme();
     g_font = make_font(14, "Segoe UI Variable Text");
+    g_font_strong = make_font_weight(14, FW_SEMIBOLD, "Segoe UI Variable Text");
     g_font_small = make_font(12, "Segoe UI Variable Small");
+    g_font_icon = make_font_weight(16, FW_NORMAL, "Segoe MDL2 Assets");
+    g_font_icon_small = make_font_weight(12, FW_NORMAL, "Segoe MDL2 Assets");
 
     INITCOMMONCONTROLSEX icc;
     icc.dwSize = sizeof(icc);
