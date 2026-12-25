@@ -183,6 +183,7 @@ bool create_link(const std::wstring& lnk, const std::wstring& target, const std:
         !link)
         return false;
     link->SetPath(target.c_str());
+    link->SetArguments(L"--window");
     if (!workdir.empty())
         link->SetWorkingDirectory(workdir.c_str());
     if (!desc.empty())

@@ -83,7 +83,8 @@ enum {
     TIMER_TRAY_CLICK = 3,
     TIMER_LINK = 6,
     WM_TRAYICON = WM_APP + 1,
-    WM_APP_QUIT = WM_APP + 2
+    WM_APP_QUIT = WM_APP + 2,
+    WM_APP_SHOW = WM_APP + 3
 };
 
 typedef struct {
@@ -130,6 +131,7 @@ static int            g_dirty[SLIDER_COUNT];
 static HWND           g_main;
 static NOTIFYICONDATAA g_nid;
 static int            g_tray_added;
+static int            g_silent; /* --silent startup: no window, no tray until show_window */
 static UINT           g_msg_taskbar_created;
 static DWORD          g_last_tray_dblclick_tick;
 static POINT          g_tray_click_pt;
@@ -1505,8 +1507,31 @@ static void center_window(HWND hwnd)
     SetWindowPos(hwnd, NULL, x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
 }
 
+static void unsilence(HWND hwnd);
+
+static void force_foreground(HWND hwnd)
+{
+    if (!hwnd || !IsWindow(hwnd))
+        return;
+    if (GetForegroundWindow() == hwnd)
+        return;
+    if (SetForegroundWindow(hwnd))
+        return;
+    DWORD fg_tid = GetWindowThreadProcessId(GetForegroundWindow(), NULL);
+    DWORD my_tid = GetCurrentThreadId();
+    if (fg_tid && fg_tid != my_tid)
+        AttachThreadInput(my_tid, fg_tid, TRUE);
+    BringWindowToTop(hwnd);
+    SetForegroundWindow(hwnd);
+    SetFocus(hwnd);
+    if (fg_tid && fg_tid != my_tid)
+        AttachThreadInput(my_tid, fg_tid, FALSE);
+}
+
 static void show_main_window(HWND hwnd)
 {
+    if (hwnd == g_main)
+        unsilence(hwnd);
     if (IsIconic(hwnd)) {
         ShowWindow(hwnd, SW_RESTORE);
         center_window(hwnd);
@@ -1514,7 +1539,7 @@ static void show_main_window(HWND hwnd)
         center_window(hwnd);
         ShowWindow(hwnd, SW_SHOW);
     }
-    SetForegroundWindow(hwnd);
+    force_foreground(hwnd);
 }
 
 /* ---------------- LightLink bus (LightSuite hub integration) -------------- */
@@ -1557,6 +1582,7 @@ static void link_publish_state(void)
     lightlink_state_set(&st, "input", input);
     lightlink_state_set(&st, "software", (g_mag_ok && !sw_values_are_default()) ? "1" : "0");
     lightlink_state_set_int(&st, "count", g_mon_info_count);
+    lightlink_state_set(&st, "visible", g_silent ? "0" : "1");
     lightlink_publish(LIGHTLINK_APP_KEY, &st);
 }
 
@@ -1612,6 +1638,8 @@ static void link_command_handler(const char *cmd, const char *arg, void *user)
                              (int)(sizeof(inputs) / sizeof(inputs[0])));
     } else if (strcmp(cmd, "refresh") == 0) {
         refresh_all(hwnd);
+    } else if (strcmp(cmd, "show_window") == 0) {
+        show_main_window(hwnd);
     }
 }
 
@@ -1919,7 +1947,7 @@ static void tray_flyout_paint(TRAY_FLYOUT *f, HDC target, int w, int h)
             round_fill(&c, rb.left, rb.top, rb.right, rb.bottom, S(6), T.border);
             round_fill(&c, rb.left + 1, rb.top + 1, rb.right - 1, rb.bottom - 1, S(5), T.control);
         }
-        canvas_text_font(&c, g_font_strong, "Reset brightness & contrast", rb, DT_CENTER,
+        canvas_text_font(&c, g_font, "Reset brightness & contrast", rb, DT_CENTER,
                          f->reset_on ? T.on_accent : T.text2);
     }
 
@@ -2264,12 +2292,12 @@ static int show_tray_flyout(HWND owner, POINT anchor)
     memset(&f, 0, sizeof(f));
     f.hover = -1;
     f.dragging = 0;
-    f.row_id[0] = TRAY_ROW_OPEN;
-    f.row_label[0] = "Open LightMonitor";
-    f.row_glyph[0] = L"\uE8A7";
-    f.row_id[1] = TRAY_ROW_REFRESH;
-    f.row_label[1] = "Refresh";
-    f.row_glyph[1] = L"\uE72C";
+    f.row_id[0] = TRAY_ROW_REFRESH;
+    f.row_label[0] = "Refresh";
+    f.row_glyph[0] = L"\uE72C";
+    f.row_id[1] = TRAY_ROW_OPEN; // bottom row of every Light quick panel: Open
+    f.row_label[1] = "Open LightMonitor";
+    f.row_glyph[1] = L"\uE8A7";
     f.row_count = 2;
     tray_flyout_layout(&f);
     tray_flyout_sync_from_main(&f);
@@ -2430,6 +2458,17 @@ static void remove_tray_icon(void)
     }
 }
 
+static void unsilence(HWND hwnd)
+{
+    if (!g_silent)
+        return;
+    /* Leaving --silent startup: restore the tray icon (visible=1). */
+    g_silent = 0;
+    if (!g_tray_added)
+        add_tray_icon(hwnd);
+    link_publish_state();
+}
+
 static void create_controls(HWND hwnd)
 {
     HINSTANCE inst = (HINSTANCE)GetWindowLongPtrA(hwnd, GWLP_HINSTANCE);
@@ -2562,7 +2601,8 @@ static void create_controls(HWND hwnd)
 static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 {
     if (g_msg_taskbar_created && msg == g_msg_taskbar_created) {
-        add_tray_icon(hwnd);
+        if (!g_silent)
+            add_tray_icon(hwnd);
         return 0;
     }
 
@@ -2582,7 +2622,8 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     case WM_CREATE:
         g_main = hwnd;
         create_controls(hwnd);
-        add_tray_icon(hwnd);
+        if (!g_silent)
+            add_tray_icon(hwnd);
         refresh_all(hwnd);
         if (!apply_software_color(-1)) {
             for (int i = 0; i < SW_COUNT; i++) {
@@ -2779,6 +2820,10 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         DestroyWindow(hwnd);
         return 0;
 
+    case WM_APP_SHOW:
+        show_main_window(hwnd);
+        return 0;
+
     case WM_NCHITTEST: {
         LRESULT hit = DefWindowProcA(hwnd, msg, wp, lp);
         if (hit == HTLEFT || hit == HTRIGHT || hit == HTTOP || hit == HTBOTTOM ||
@@ -2827,6 +2872,7 @@ static void ensure_shortcut(int csidl)
                                    &IID_IShellLinkW, (void **)&sl))) {
         IPersistFile *pf = NULL;
         sl->lpVtbl->SetPath(sl, exe);
+        sl->lpVtbl->SetArguments(sl, L"--window");
         sl->lpVtbl->SetWorkingDirectory(sl, dir);
         sl->lpVtbl->SetIconLocation(sl, exe, 0);
         sl->lpVtbl->SetDescription(sl, L"LightMonitor");
@@ -2852,8 +2898,10 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmdline, int show)
     int want_service = cmdline && strstr(cmdline, "--service") != NULL;
     int explicit_window = cmdline && strstr(cmdline, "--window") != NULL;
     int explicit_minimized = cmdline && strstr(cmdline, "--minimized") != NULL;
-    int start_hidden = !explicit_window;
-    if (want_service && !explicit_minimized)
+    int start_silent = cmdline && strstr(cmdline, "--silent") != NULL;
+    g_silent = start_silent;
+    int start_hidden = !explicit_window || start_silent;
+    if (want_service && !explicit_minimized && !start_silent)
         return run_color_service();
 
     /* Single UI instance: a second launch restores the running window
@@ -2861,12 +2909,21 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmdline, int show)
     HANDLE ui_mutex = CreateMutexA(NULL, TRUE, UI_INSTANCE_MUTEX);
     if (ui_mutex && GetLastError() == ERROR_ALREADY_EXISTS) {
         CloseHandle(ui_mutex);
-        if (!explicit_minimized) {
+        if (!explicit_minimized && !start_silent) {
             HWND existing = NULL;
             for (int i = 0; i < 50 && !(existing = FindWindowA("LightMonitorWindow", NULL)); i++)
                 Sleep(10);
-            if (existing)
+            if (existing) {
+                /* The direct show is instant; the LightLink command makes a
+                   silent running instance unsilence (tray + visible=1). */
+                DWORD existing_pid = 0;
+                GetWindowThreadProcessId(existing, &existing_pid);
+                if (existing_pid)
+                    AllowSetForegroundWindow(existing_pid);
+                PostMessageA(existing, WM_APP_SHOW, 0, 0);
                 show_main_window(existing);
+                lightlink_send_command(LIGHTLINK_APP_KEY, "show_window", NULL);
+            }
         }
         return 0;
     }
@@ -2968,6 +3025,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmdline, int show)
     } else {
         ShowWindow(hwnd, show);
         UpdateWindow(hwnd);
+        force_foreground(hwnd);
     }
 
     MSG msg;
