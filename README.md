@@ -27,7 +27,7 @@
 
 A tiny, portable Windows GUI for controlling the physical settings of a monitor over DDC/CI (VESA MCCS).
 
-It talks to the monitor through the display's I2C/DDC channel using `dxva2.dll`; no driver, service, installer, or administrator privileges are required.
+It talks to the monitor through the display's I2C/DDC channel using `dxva2.dll`; the portable app needs no driver, service, installer, or administrator privileges. An optional self-contained installer is included for an all-users install.
 
 ## Screenshot
 
@@ -47,30 +47,31 @@ It talks to the monitor through the display's I2C/DDC channel using `dxva2.dll`;
   - Color temperature (`4000-10000 K`), brightness (`-100` to `100`), hue (`-30` to `30`), contrast (`0-200`) and saturation (`0-200`), with a **Reset** button.
   - Values are saved per user and kept applied by a small hidden resident helper process (`LightMonitor.exe --service`), so closing or quitting the window does not restore the color. **Reset** restores the previous fullscreen effect, and the next value change starts the helper again.
   - Affects the entire desktop (all monitors), not just the selected monitor, and is not HDR-aware.
-- Tray icon: left-click shows a Windows notification with hardware brightness/contrast and software saturation; the compact popup (brightness and contrast) is available from the tray menu.
+- Starts in the notification area by default (no window in front). Single left-click opens the original compact panel (324 px wide): header with version, monitor name and status, hardware Brightness and Contrast sliders, **Reset brightness & contrast** (resets both hardware sliders to 50 and turns the same button into an **Are you sure?** Yes/No confirmation; software color reset stays in the full window), and rows for **Open LightMonitor** and **Refresh**. Double-click opens the full window with every advanced control (RGB gains, presets, input, software color sliders, startup). Right-click opens the tray menu with a **Show quick panel** toggle and **Quit** (when disabled, left-click does nothing).
 - The hidden color helper always starts at sign-in so saved software color stays applied. The **Start on startup (minimized)** checkbox also starts the tray UI minimized at sign-in (per-user, no admin required).
 - Only one LightMonitor window runs at a time: launching the app again restores the existing window (even if it was hidden at sign-in or minimized to the tray) instead of opening another one.
-- Creates or refreshes **LightMonitor** shortcuts on both the desktop and the Start Menu on launch (no admin required). LightMonitor is portable; there is no installer.
+- Creates or refreshes **LightMonitor** shortcuts on both the desktop and the Start Menu on launch (no admin required). Also available as a self-contained Win32 installer (`LightMonitorSetup.exe`) styled like LightCleaner: its **SYSTEM CHECK** card detects the active video driver, physical monitor and DDC/CI response (including zero-handle drivers and retries), installs for all users to `%ProgramFiles%\LightMonitor` after UAC (continuing automatically), creates Start Menu and optional Desktop shortcuts, registers in Windows Settings > Apps, and finishes with a single **Finish** button that launches LightMonitor unelevated with `--window`. The portable exe stays available.
 - Portable single executable with a matching command-line tool.
 - Light and dark Windows 11-style UI.
 
 ## Download
 
-Download the latest portable build from [Releases](https://github.com/LightSuite/LightMonitor/releases/latest). Unzip it and run `LightMonitor.exe`.
+Download the latest build from [Releases](https://github.com/LightSuite/LightMonitor/releases/latest). Run `LightMonitorSetup.exe` to install it for all users with shortcuts and an entry in Windows Settings > Apps (Windows asks for administrator rights), or use the portable `LightMonitor.exe` directly.
 
 ## Usage
 
 Run `build\LightMonitor.exe`:
 
-1. On first launch, LightMonitor creates desktop and Start Menu shortcuts pointing to the current executable.
-2. Pick a display in the **Monitor** dropdown if you have more than one physical monitor. LightMonitor reloads its values and supported controls.
-3. Move a slider to change the setting on the physical monitor. Changes are applied automatically.
-4. Select a color preset or input source from the dropdowns when the monitor supports them.
-5. Check **Start on startup (minimized)** to also start the tray UI minimized when you sign in. The hidden color helper starts at sign-in either way.
-6. Close or minimize the window to keep it running in the system tray. Quitting the UI leaves the color helper running; **Reset** stops it and restores the previous effect.
-   - Left-click the tray icon to show a Windows notification with brightness, contrast and saturation values.
+1. On first launch, LightMonitor creates desktop and Start Menu shortcuts pointing to the current executable and starts in the notification area. Use `LightMonitor.exe --window` to open the full window immediately.
+2. Left-click the tray icon to open the compact panel: drag Brightness and Contrast (live DDC/CI updates, mouse wheel also works), press **Reset brightness & contrast** and confirm **Yes** to set both hardware sliders to 50, **Refresh** to re-read the monitor, or **Open LightMonitor** for the full window. Right-click the tray icon for the **Show quick panel** on/off toggle and **Quit**; double-click for the full window with all advanced controls.
+3. In the full window, pick a display in the **Monitor** dropdown if you have more than one physical monitor. LightMonitor reloads its values and supported controls.
+4. Move a slider to change the setting on the physical monitor. Changes are applied automatically.
+5. Select a color preset or input source from the dropdowns when the monitor supports them.
+6. Check **Start on startup (minimized)** to also start the tray UI minimized when you sign in. The hidden color helper starts at sign-in either way.
+7. Close or minimize the window to keep it running in the system tray. Quitting the UI leaves the color helper running; **Reset** stops it and restores the previous effect.
+   - Left-click the tray icon to open the quick panel (does nothing when Show quick panel is off).
    - Double-click the tray icon to restore the main window.
-   - Right-click the tray icon to open the compact popup or quit.
+   - Right-click the tray icon for the tray menu: Show quick panel on/off and Quit.
 
 RGB gain sliders only take effect when the monitor's color preset is set to **User 1**.
 
@@ -109,7 +110,7 @@ Examples:
 | Hardware controls | Brightness `0x10`, contrast `0x12`, RGB gains `0x16`/`0x18`/`0x1A`, color preset `0x14`, input `0x60` | Guarded by advertised capabilities and DDC/CI replies; RGB gains only apply in the **User 1** preset |
 | Software color | Whole desktop via `MagSetFullscreenColorEffect` in a hidden `--service` helper | Not per monitor and not HDR-aware; stays after UI closes/quits; Reset restores the previous effect |
 | GPU drivers | AMD, NVIDIA, Intel display drivers | DDC/CI behavior varies by driver, port and adapter |
-| Privileges | Standard user, portable | No installer, service, driver or admin rights |
+| Privileges | Standard user (portable) or UAC admin (installer) | No service or driver; portable mode needs no admin |
 
 ## Limitations
 
@@ -122,7 +123,7 @@ Examples:
 
 ## Building
 
-Requirements: MinGW-w64 `gcc` and `windres` available in `PATH`.
+Requirements: MinGW-w64 `gcc`, `g++` and `windres` available in `PATH`.
 
 ```powershell
 .\scripts\build.bat
@@ -133,6 +134,7 @@ Build outputs:
 ```text
 build\LightMonitor.exe
 build\LightMonitor-cli.exe
+build\LightMonitorSetup.exe
 ```
 
 ## Project structure
@@ -143,21 +145,26 @@ LightMonitor\
 ├── docs\screenshots\      README screenshots
 ├── resources\
 │   ├── lightmonitor.ico
-│   └── lightmonitor.rc
+│   ├── lightmonitor.rc
+│   └── LightMonitorSetup.rc  installer resources and version info
 ├── scripts\
-│   └── build.bat
+│   ├── build.bat
+│   └── no-default-manifest.specs
 └── src\
-    ├── lightmonitor.c     Win32 GUI
-    └── lightmonitor-cli.c DDC/CI command-line tool
+    ├── app_version.h        shared version macros
+    ├── lightmonitor.c       Win32 GUI
+    ├── lightmonitor-cli.c   DDC/CI command-line tool
+    └── setup\               installer/uninstaller source, manifest and UI
 ```
 
 ## Notes
 
+- LightMonitor starts hidden in the notification area by default and never opens a window in front on launch. Left-click the tray icon for the quick panel; right-click for Show quick panel on/off and Quit; double-click the tray icon (or launch with `--window`) for the full window.
 - DDC/CI support varies between monitors and inputs. If a value does not answer, check that DDC/CI is enabled in the monitor's OSD.
 - The startup entry always runs `"<current exe>" --service` to keep saved software color applied; when **Start on startup** is checked it runs `"<current exe>" --service --minimized` to also start the tray UI. It is refreshed to the current path on launch, preserving the checked state.
 - The desktop and Start Menu shortcuts are refreshed on every launch to point to the current executable path, so moving the portable folder does not leave broken shortcuts.
 - Clicking **Show desktop** minimizes LightMonitor normally to the taskbar instead of hiding it to the tray.
-- The app is designed to stay small and portable: all state lives in the registry under the current user, and no Windows service, driver or installer is installed.
+- The app is designed to stay small and portable: all state lives in the registry under the current user; the optional self-contained installer only copies the exe, creates shortcuts and an uninstall entry (HKLM) plus optional settings cleanup, with no Windows service or driver.
 - Software color uses the Windows Magnification API fullscreen color matrix (`magnification.dll`, loaded dynamically) inside a hidden resident helper process launched with `--service`. It affects the whole desktop, survives closing or quitting the UI, is always started at sign-in by the startup entry, and is restored by **Reset**.
 
 ## License
