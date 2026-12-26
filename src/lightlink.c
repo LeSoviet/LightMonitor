@@ -16,6 +16,16 @@
 static char g_link_dir[MAX_PATH];
 static char g_state_dir[MAX_PATH];
 static volatile LONG g_cmd_counter = 0;
+/* Last successfully written snapshot, WITHOUT the updated= line (that
+   line changes every publish and would defeat the dirty-check). Keyed
+   by app_key; one publisher per process is the normal case, so a single
+   slot is enough and a different key simply misses and rewrites. */
+static char* g_last_body = NULL;
+static char g_last_key[LIGHTLINK_KEY_MAX];
+static ULONGLONG g_last_tick = 0;
+/* Slow heartbeat for unchanged snapshots: still well under the hub's
+   4 s staleness threshold for the updated= timestamp. */
+#define LL_HEARTBEAT_MS 2000ULL
 
 static void ll_copy(char* dst, size_t cap, const char* src)
 {
@@ -228,9 +238,13 @@ int lightlink_publish(const char* app_key, const LightLinkState* state)
 {
     char path[MAX_PATH];
     char tmp[MAX_PATH];
+    char upd_line[64];
     char* buf;
-    size_t used = 0;
-    int i, ok;
+    char* full;
+    char* insert_at;
+    size_t used = 0, upd_len, full_len;
+    int i, ok, lines;
+    ULONGLONG now_tick;
     HANDLE file;
     DWORD written = 0;
     if (!app_key || !ll_valid_key(app_key) || !state)
@@ -240,15 +254,25 @@ int lightlink_publish(const char* app_key, const LightLinkState* state)
     buf = (char*)malloc(LIGHTLINK_MAX_STATE_BYTES);
     if (!buf)
         return 0;
+    /* Body WITHOUT updated=: version/app/pid header plus the fields. */
     used += (size_t)snprintf(buf + used, LIGHTLINK_MAX_STATE_BYTES - used,
-                             "version=%d\napp=%s\npid=%lu\nupdated=%lld\n", LIGHTLINK_VERSION, app_key,
-                             (unsigned long)GetCurrentProcessId(), lightlink_now_ms());
+                             "version=%d\napp=%s\npid=%lu\n", LIGHTLINK_VERSION, app_key,
+                             (unsigned long)GetCurrentProcessId());
     for (i = 0; i < state->count && used + LIGHTLINK_KEY_MAX + LIGHTLINK_VALUE_MAX + 4 < LIGHTLINK_MAX_STATE_BYTES;
          ++i) {
         if (!ll_valid_key(state->fields[i].key) || ll_is_reserved(state->fields[i].key))
             continue;
         used += (size_t)snprintf(buf + used, LIGHTLINK_MAX_STATE_BYTES - used, "%s=%s\n",
                                  state->fields[i].key, state->fields[i].value);
+    }
+    buf[used] = '\0';
+    /* Dirty-check: identical snapshot for the same app already on disk
+       and heartbeat not due -> skip the temp file + rename entirely. */
+    now_tick = GetTickCount64();
+    if (g_last_body && strcmp(g_last_key, app_key) == 0 && strcmp(g_last_body, buf) == 0 &&
+        now_tick - g_last_tick < LL_HEARTBEAT_MS) {
+        free(buf);
+        return 1;
     }
     if (!ll_join3(path, sizeof(path), g_state_dir, "\\", app_key) ||
         !ll_join3(path, sizeof(path), path, ".state", "")) {
@@ -263,22 +287,50 @@ int lightlink_publish(const char* app_key, const LightLinkState* state)
             return 0;
         }
     }
-    file = CreateFileA(tmp, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
-    if (file == INVALID_HANDLE_VALUE) {
+    /* Insert the fresh updated= line after the pid= header line. */
+    insert_at = buf;
+    for (lines = 0; lines < 3; ++lines) {
+        char* nl = strchr(insert_at, '\n');
+        if (!nl)
+            break;
+        insert_at = nl + 1;
+    }
+    (void)snprintf(upd_line, sizeof(upd_line), "updated=%lld\n", lightlink_now_ms());
+    upd_len = strlen(upd_line);
+    full_len = used + upd_len;
+    full = (char*)malloc(full_len + 1);
+    if (!full) {
         free(buf);
         return 0;
     }
-    ok = WriteFile(file, buf, (DWORD)used, &written, NULL) && written == (DWORD)used;
+    memcpy(full, buf, (size_t)(insert_at - buf));
+    memcpy(full + (insert_at - buf), upd_line, upd_len);
+    memcpy(full + (insert_at - buf) + upd_len, insert_at, used - (size_t)(insert_at - buf));
+    full[full_len] = '\0';
+    file = CreateFileA(tmp, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (file == INVALID_HANDLE_VALUE) {
+        free(buf);
+        free(full);
+        return 0;
+    }
+    ok = WriteFile(file, full, (DWORD)full_len, &written, NULL) && written == (DWORD)full_len;
     CloseHandle(file);
-    free(buf);
+    free(full);
     if (!ok) {
+        free(buf);
         DeleteFileA(tmp);
         return 0;
     }
     if (!MoveFileExA(tmp, path, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+        free(buf);
         DeleteFileA(tmp);
         return 0;
     }
+    /* Cache the body we just wrote (ownership of buf moves to the cache). */
+    free(g_last_body);
+    g_last_body = buf;
+    ll_copy(g_last_key, sizeof(g_last_key), app_key);
+    g_last_tick = GetTickCount64();
     return 1;
 }
 

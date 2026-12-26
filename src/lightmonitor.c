@@ -239,7 +239,13 @@ static HFONT make_font(int px, const char *face)
     return make_font_weight(px, FW_NORMAL, face);
 }
 
-/* Off-screen surface with direct pixel access, for flicker-free smooth shapes. */
+/* Off-screen surface with direct pixel access, for flicker-free smooth shapes.
+   Note: canvas_begin creates a fresh DC+DIB per paint on purpose. Caching
+   one CANVAS per window would need an HWND-keyed slot map plus destroy
+   cleanup across the subclassed trackbar/combo paints, the WM_DRAWITEM
+   owner-draw paints and the tray flyout; that plumbing is invasive
+   relative to the paint cost, so round_fill got the cheap win instead
+   (pure-interior spans below) and the per-paint allocation stays. */
 typedef struct {
     HDC     target, dc;
     HBITMAP bmp;
@@ -283,32 +289,67 @@ static void canvas_end(CANVAS *c, int x, int y)
     DeleteDC(c->dc);
 }
 
-/* Anti-aliased rounded rectangle (4x4 samples on the corner pixels). */
+/* Anti-aliased rounded rectangle (4x4 samples on the corner pixels).
+   Pixels outside the four corner squares have cover 16 and blend to
+   exactly `col`, so interior spans are stored directly; only corner
+   pixels pay for coverage sampling and blending (byte-identical). */
 static void round_fill(CANVAS *c, int l, int t, int r, int b, int rad, COLORREF col)
 {
     if (r <= l || b <= t)
         return;
     if (rad > (r - l) / 2) rad = (r - l) / 2;
     if (rad > (b - t) / 2) rad = (b - t) / 2;
+    if (rad < 0) rad = 0;
     GdiFlush();
-    for (int y = t < 0 ? 0 : t; y < b && y < c->h; y++) {
-        for (int x = l < 0 ? 0 : l; x < r && x < c->w; x++) {
-            int cover = 16;
-            int cx = x < l + rad ? l + rad : (x >= r - rad ? r - rad : -1);
-            int cy = y < t + rad ? t + rad : (y >= b - rad ? b - rad : -1);
-            if (cx >= 0 && cy >= 0) {
-                cover = 0;
-                for (int i = 0; i < 4; i++)
-                    for (int j = 0; j < 4; j++) {
-                        double dx = x + (i + 0.5) / 4 - cx, dy = y + (j + 0.5) / 4 - cy;
-                        cover += dx * dx + dy * dy <= (double)rad * rad;
-                    }
-            }
-            DWORD o = c->px[y * c->w + x];
-            int R = (GetRValue(col) * cover + (int)((o >> 16) & 255) * (16 - cover)) / 16;
-            int G = (GetGValue(col) * cover + (int)((o >> 8) & 255) * (16 - cover)) / 16;
-            int B = (GetBValue(col) * cover + (int)(o & 255) * (16 - cover)) / 16;
-            c->px[y * c->w + x] = ((DWORD)R << 16) | ((DWORD)G << 8) | (DWORD)B;
+    const DWORD colv = ((DWORD)GetRValue(col) << 16) | ((DWORD)GetGValue(col) << 8) |
+                       (DWORD)GetBValue(col);
+    const int x0 = l < 0 ? 0 : l, x1 = r < c->w ? r : c->w;
+    const int y0 = t < 0 ? 0 : t, y1 = b < c->h ? b : c->h;
+    const int red = GetRValue(col), green = GetGValue(col), blue = GetBValue(col);
+    for (int y = y0; y < y1; y++) {
+        DWORD *row = c->px + y * c->w;
+        const int corner_row = rad > 0 && (y < t + rad || y >= b - rad);
+        if (!corner_row) {
+            for (int x = x0; x < x1; x++)
+                row[x] = colv;
+            continue;
+        }
+        const int cy = y < t + rad ? t + rad : b - rad;
+        /* Left segment = left corner square; right segment starts after
+           it, so clamped radii can never blend a pixel twice. */
+        int left_end = l + rad;
+        if (left_end < x0) left_end = x0;
+        if (left_end > x1) left_end = x1;
+        int right_start = r - rad;
+        if (right_start < left_end) right_start = left_end;
+        if (right_start > x1) right_start = x1;
+        for (int x = x0; x < left_end; x++) {
+            int cover = 0;
+            for (int i = 0; i < 4; i++)
+                for (int j = 0; j < 4; j++) {
+                    double dx = x + (i + 0.5) / 4 - (l + rad), dy = y + (j + 0.5) / 4 - cy;
+                    cover += dx * dx + dy * dy <= (double)rad * rad;
+                }
+            DWORD o = row[x];
+            int R = (red * cover + (int)((o >> 16) & 255) * (16 - cover)) / 16;
+            int G = (green * cover + (int)((o >> 8) & 255) * (16 - cover)) / 16;
+            int B = (blue * cover + (int)(o & 255) * (16 - cover)) / 16;
+            row[x] = ((DWORD)R << 16) | ((DWORD)G << 8) | (DWORD)B;
+        }
+        for (int x = left_end; x < right_start; x++)
+            row[x] = colv;
+        for (int x = right_start; x < x1; x++) {
+            int cover = 0;
+            for (int i = 0; i < 4; i++)
+                for (int j = 0; j < 4; j++) {
+                    double dx = x + (i + 0.5) / 4 - (r - rad), dy = y + (j + 0.5) / 4 - cy;
+                    cover += dx * dx + dy * dy <= (double)rad * rad;
+                }
+            DWORD o = row[x];
+            int R = (red * cover + (int)((o >> 16) & 255) * (16 - cover)) / 16;
+            int G = (green * cover + (int)((o >> 8) & 255) * (16 - cover)) / 16;
+            int B = (blue * cover + (int)(o & 255) * (16 - cover)) / 16;
+            row[x] = ((DWORD)R << 16) | ((DWORD)G << 8) | (DWORD)B;
         }
     }
 }
@@ -1039,16 +1080,28 @@ static int clamp_int(int v, int lo, int hi)
     return v < lo ? lo : (v > hi ? hi : v);
 }
 
-static void load_sw_values(void)
+/* Reads the saved software values from an already-open key (the resident
+   helper keeps one handle and reloads only on a registry change); a NULL
+   key falls back to the one-shot RegGetValueA path used at startup. */
+static void load_sw_values_from_key(HKEY key)
 {
     for (int i = 0; i < SW_COUNT; i++) {
-        DWORD v = 0, size = sizeof(v);
+        DWORD v = 0, size = sizeof(v), type = 0;
         int val = sw_sliders[i].initial;
-        if (RegGetValueA(HKEY_CURRENT_USER, kAppKey, kSwValueNames[i],
-                         RRF_RT_REG_DWORD, NULL, &v, &size) == ERROR_SUCCESS)
+        if (key) {
+            if (RegQueryValueExA(key, kSwValueNames[i], NULL, &type,
+                                 (BYTE *)&v, &size) == ERROR_SUCCESS && type == REG_DWORD)
+                val = (int)v;
+        } else if (RegGetValueA(HKEY_CURRENT_USER, kAppKey, kSwValueNames[i],
+                                RRF_RT_REG_DWORD, NULL, &v, &size) == ERROR_SUCCESS)
             val = (int)v;
         g_sw_vals[i] = clamp_int(val, sw_sliders[i].min, sw_sliders[i].max);
     }
+}
+
+static void load_sw_values(void)
+{
+    load_sw_values_from_key(NULL);
 }
 
 static void save_sw_value(int index)
@@ -1166,9 +1219,35 @@ static int run_color_service(void)
         CloseHandle(mutex);
         return 0;
     }
-    int applied = 0, last[SW_COUNT] = { 0 };
+    /* Keep the app key open once and block on RegNotifyChangeKeyValue
+       instead of polling RegGetValueA every 100 ms. The notification is
+       armed BEFORE reloading the values, so a change landing between the
+       reload and the wait is not missed; the manual-reset event lives
+       for the whole loop because the system keeps a reference to it
+       while the notification is pending. If the key or the notification
+       cannot be armed, fall back to the old 100 ms poll rather than
+       never reloading. */
+    HKEY key = NULL;
+    HANDLE changed_event = NULL;
+    if (RegCreateKeyExA(HKEY_CURRENT_USER, kAppKey, 0, NULL, 0,
+                        KEY_QUERY_VALUE | KEY_NOTIFY, NULL, &key, NULL) == ERROR_SUCCESS) {
+        changed_event = CreateEventA(NULL, TRUE, FALSE, NULL);
+        if (!changed_event) {
+            RegCloseKey(key);
+            key = NULL;
+        }
+    }
+    int applied = 0, apply_failed = 0, last[SW_COUNT] = { 0 };
     for (;;) {
-        load_sw_values();
+        int watching = 0;
+        if (key && changed_event) {
+            ResetEvent(changed_event);
+            watching = RegNotifyChangeKeyValue(
+                           key, FALSE,
+                           REG_NOTIFY_CHANGE_NAME | REG_NOTIFY_CHANGE_LAST_SET,
+                           changed_event, TRUE) == ERROR_SUCCESS;
+        }
+        load_sw_values_from_key(key);
         int changed = !applied;
         for (int i = 0; i < SW_COUNT; i++)
             if (g_sw_vals[i] != last[i])
@@ -1186,10 +1265,22 @@ static int run_color_service(void)
                 for (int i = 0; i < SW_COUNT; i++)
                     last[i] = g_sw_vals[i];
                 applied = 1;
+                apply_failed = 0;
+            } else {
+                /* Retry shortly instead of blocking until the next
+                   registry change, as the old polling loop did. */
+                apply_failed = 1;
             }
         }
-        Sleep(100);
+        if (watching)
+            WaitForSingleObject(changed_event, apply_failed ? 100 : INFINITE);
+        else
+            Sleep(100); /* notify unavailable: legacy polling fallback */
     }
+    if (key)
+        RegCloseKey(key);
+    if (changed_event)
+        CloseHandle(changed_event);
     shutdown_magnification();
     CloseHandle(mutex);
     return 0;
@@ -2679,6 +2770,10 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     case WM_TIMER:
         if (wp == TIMER_LINK) {
             link_tick(hwnd);
+            /* Poll commands every 300 ms while visible, but only once a
+               second while hidden in the tray; the state publish itself
+               is dirty-checked with a slow heartbeat in lightlink.c. */
+            SetTimer(hwnd, TIMER_LINK, IsWindowVisible(hwnd) ? 300 : 1000, NULL);
             return 0;
         }
         if (wp == TIMER_TRAY_CLICK) {
