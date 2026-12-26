@@ -14,29 +14,18 @@ description: Work on LightMonitor's Win32 DDC/CI GUI/CLI, tray behavior, startup
 - `src\app_version.h` - single source of the app/installer version.
 - `src\setup\setup.cpp` + `resources\LightMonitorSetup.rc` + `src\setup\setup.manifest` + `src\setup\ui\*` - self-contained Win32 installer/uninstaller like LightCleaner (`build\LightMonitorSetup.exe`): UAC elevation with `--auto` continuation (no second click), Program Files install, HKLM Uninstall, Start Menu + optional Desktop shortcuts, SYSTEM CHECK card detecting video driver + monitor/DDC/CI (5 retries, zero physical-monitor handles handled), and a Finish screen whose Finish button launches the installed app with `--window` unelevated via the shell token; payload RCDATA 501 = LightMonitor.exe. Built by `scripts\build.bat`.
 
-## Context Zoom (hard method)
+## Context Zoom
 
-- **Zoom in**: smallest repro, exact call site, verify locally. For
-  well-localized defects only.
-- **Zoom out**: before editing shared infrastructure (DDC/CI device/handle
-  registries, software-color helper state, custom-paint caches), enumerate
-  every consumer and writer of the shared state and re-check invariants:
-  never hold a pointer/handle into a registry across nested calls that can
-  mutate it (swap/realloc/refresh — copy the value or re-fetch); cache keys
-  must include every dimension that changes the artifact (DPI scale, monitor
-  identity) unless provably compensated at use.
-- Symptom in several surfaces at once ⇒ shared layer (zoom out); in exactly
-  one place ⇒ zoom in. Full definition in the global rules and in
-  `windows_tools\AGENTS.md`.
-- Levels: N0 register/value · N1 GUI/CLI component · N2 DDC/CI pipeline ·
-  N3 global state (registry, helper process, caches) · N4 monitor firmware,
-  GPU driver, OS. Declare the level; one hypothesis + prediction at a time,
-  cheapest refuting test first.
-- Mandatory zoom-out triggers: 2 failed attempts at one level; a measurement
-  contradicts the local code; the fix needs magic numbers/sleeps/retries or
-  special cases; works isolated, fails integrated; same symptom elsewhere;
-  previous fix moved the problem. After 3 zoom-outs without progress, stop
-  and hand over the log.
+Method: condensed Context zoom in this repo's `AGENTS.md` (Portable agent rules) governs; an optional user-level fuller method may expand it when present. Do not fork the method here.
+LightMonitor delta only — shared state to enumerate before editing shared
+infrastructure: DDC/CI device/handle registries, software-color helper
+state, custom-paint caches. Never hold a handle into a registry across
+nested calls that can mutate it; cache keys include DPI scale and monitor
+identity. GDI app: DirectWrite/ClearType notes apply only where a
+DirectWrite renderer exists.
+Local levels: N0 register/value · N1 GUI/CLI component · N2 DDC/CI
+pipeline · N3 global state (registry, helper process, caches) · N4 monitor
+firmware, GPU driver, OS.
 
 ## Behavior Contracts
 
@@ -47,7 +36,7 @@ description: Work on LightMonitor's Win32 DDC/CI GUI/CLI, tray behavior, startup
 - **Close**: hides to tray (WM_CLOSE hides; does not exit). Quit closes the UI only; the color helper stays alive.
 - **Minimize button**: `WM_SYSCOMMAND SC_MINIMIZE` hides to tray.
 - **Show desktop**: do not hide on `WM_SIZE SIZE_MINIMIZED`; the window should minimize normally to the taskbar and restore.
-- **Tray**: single left click opens the original compact panel (`LightMonitorTrayFlyout`, 324 logical px wide): header with version, monitor name/status, hardware Brightness/Contrast sliders (% values), **Reset brightness & contrast** button (sets both hardware sliders to 50, transforms inline into "Are you sure?" with Yes/No; No or Escape cancels; reset only happens on Yes; software color reset stays in the full window), and rows **Open LightMonitor** and **Refresh**; it scrolls when the screen is short. Opening the panel from a single tray click never restores/shows the main window (it restores the previous hidden/iconic state after the panel closes; only the Open row or double-click opens the full window). Advanced controls stay in the full window. Setting `HKCU\Software\LightMonitor\TrayMiniLayout` (default 1) toggled by the right-click tray menu's checked "Show quick panel" item; when off, left click does nothing. Double click restores the main window. Right-click menu (native) also has Quit. Anchor the panel bottom-right of the anchor monitor work area (8 px margin, clamped); close on outside click (any mouse button-up), deactivation, capture loss, Esc and WM_CLOSE; arm dismiss handlers only after show/focus and guard against double-open.
+- **Tray**: single left click opens the original compact panel (`LightMonitorTrayFlyout`, 324 logical px wide): header with version, monitor name/status, hardware Brightness/Contrast sliders (% values), **Reset brightness & contrast** button (sets both hardware sliders to 50, transforms inline into "Are you sure?" with Yes/No; No or Escape cancels; reset only happens on Yes; software color reset stays in the full window), and rows **Refresh** then **Open LightMonitor** (last/bottom row); it scrolls when the screen is short. Opening the panel from a single tray click never restores/shows the main window (it restores the previous hidden/iconic state after the panel closes; only the Open row or double-click opens the full window). Advanced controls stay in the full window. Setting `HKCU\Software\LightMonitor\TrayMiniLayout` (default 1) toggled by the right-click tray menu's checked "Show quick panel" item; when off, left click does nothing. Double click restores the main window. Right-click menu (native) also has Quit. Anchor the panel bottom-right of the anchor monitor work area (8 px margin, clamped); close on outside click (any mouse button-up), deactivation, capture loss, Esc and WM_CLOSE; arm dismiss handlers only after show/focus and guard against double-open.
 - **Startup visibility**: normal launch starts hidden in the notification area (no window in front); `--window` shows the full window immediately; `--minimized` stays hidden for sign-in/duplicate launches.
 - **Title**: `LightMonitor - <monitor name>`.
 - **No admin / no install (portable app)**: the GUI/CLI stay portable and per-user; the optional `LightMonitorSetup.exe` is an all-users elevated installer with an uninstaller, no service or driver.
@@ -62,7 +51,7 @@ description: Work on LightMonitor's Win32 DDC/CI GUI/CLI, tray behavior, startup
 .\build\LightMonitor-cli.exe list
 ```
 
-- **Delivery (every edit/fix/feature):** stop any running instance, rebuild, relaunch `build\LightMonitor.exe`, verify the running process is the new build, and leave it open for the user to test. Source edits, build output or tests alone are not a deliverable; if it cannot be launched, report plainly which build/version remains running.
+- **Delivery (phase 2, parent session only):** stop any running instance, rebuild, relaunch `build\LightMonitor.exe`, verify the running process is the new build, and leave it open for the user to test. Subagents/docs-only tasks stop at build + plain report of which build/version remains running.
 - Check window title and slider values against the physical monitor.
 - Verify shortcut target/icon with the Windows shell after moving the folder.
 - Verify Show desktop: window remains visible in taskbar as minimized (not hidden to tray), then restores.

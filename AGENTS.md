@@ -2,11 +2,24 @@
 
 LightMonitor is a tiny portable Win32 GUI + CLI for controlling physical monitor settings over DDC/CI (VESA MCCS), using `dxva2.dll` dynamically. A self-contained Win32 installer styled like the rest of the Light suite is also provided (all users, UAC, `%ProgramFiles%\LightMonitor`); the app itself needs no service, driver or admin rights.
 
+## Portable agent rules (self-contained)
+
+This repo is self-contained: these rules apply in any clone, on any machine, with any agent tool or none. Optional user-level or workspace-level rules may add to — never replace — this block; identical wording across layers is intentional (loaders merge texts, they do not enforce precedence), so a rule needed everywhere is repeated verbatim instead of referenced.
+
+- Precedence: explicit user request > safety/Safe testing > this file > active repo skill > memory/history (never normative).
+- Safe by default (phase 1): investigation, tests, subagents, audits and docs-only work do not launch/close/kill/elevate/install/schedule apps, send synthetic input, trigger UAC, or touch the user's live session. Pure tests, static review, sandbox runs and attach-only measurement only; report what was not verified live.
+- Delivery (phase 2): only the parent session, only for code changes, only with the user present or on explicit request in this session. Subagents never deliver; they hand back build + checks + what was not verified live. A phase-2 code edit ends with the local rebuild installed/running (the copy this machine actually runs) left open for the user to test, with checks reported. Docs/rules-only and audit tasks end at phase 1 with a plain report.
+- Context zoom in debugging, fixes and edits (micro/macro): zoom in (micro) = smallest repro and exact call site before changing code; zoom out (macro) = who contains/controls it, who consumes the result, and shared state (caches, registries, handles, config) before editing shared infrastructure. A symptom in several surfaces ⇒ shared layer, zoom out; in exactly one place ⇒ zoom in. Enumerate every consumer/writer and re-check aliasing, cache-key completeness and cross-context reuse. Declare the level when diagnosing (not for trivial edits). This condensed form is the portable method; a fuller method in optional user-level rules may expand it when present, never contradict it.
+- Git/language: never commit/push/tag/publish unless explicitly asked; Conventional Commits in English. Chat in Spanish; code, docs and artifacts in English.
+- Verification/tests by phase: while iterating, compile only (use the repo's fast/skip-tests build path when one exists) and run only the pure test exe when pure logic changed. The full gate — complete build, full test set, installer/sandbox and visual checks — runs at phase-2 delivery, pre-release or release only; never run slow or invasive suites per iteration. Report actual output; if a check was not run or failed, say so plainly.
+
+This file is the canonical home for LightMonitor invariants; the engineering skill carries task detail only.
+
 ## Commands
 
 | Command | Purpose |
 |---|---|
-| `scripts\build.bat` | Build `build\LightMonitor.exe`, `build\LightMonitor-cli.exe` and `build\LightMonitorSetup.exe` (MinGW gcc/g++ + windres in PATH) |
+| `scripts\build.bat` | Build `build\LightMonitor.exe`, `build\LightMonitor-cli.exe` and `build\LightMonitorSetup.exe` (MinGW gcc/g++ + windres in PATH). `scripts\build.bat app-only` = app+CLI only, skips setup (iteration fast path) |
 | `build\LightMonitor-cli.exe list` | List physical monitors |
 | `build\LightMonitor-cli.exe <feature> [value]` | Read/write DDC/CI features |
 
@@ -46,7 +59,7 @@ LightMonitor is a tiny portable Win32 GUI + CLI for controlling physical monitor
 
 ## Delivery
 
-- **Delivery is mandatory for every edit/fix/feature, not only releases:** the user must receive the updated app running the latest build, ready to inspect/test; source edits, build output or passing tests alone are not a deliverable.
+- **Delivery (phase 2 only, parent session with user present/on explicit request; Portable agent rules above govern):** for code changes the user receives the updated app running the latest build, ready to inspect/test; source edits, build output or passing tests alone are not a phase-2 deliverable. Subagents/docs-only tasks stop at phase 1 (build + plain report).
 - Stop any running instance, rebuild with `scripts\build.bat`, relaunch `build\LightMonitor.exe`, and leave the new process open/visible for the user; verify the running instance is the new build. If it cannot be launched, report plainly which build/version remains running.
 
 ## Verification
@@ -60,3 +73,5 @@ LightMonitor is a tiny portable Win32 GUI + CLI for controlling physical monitor
 ## Skills
 
 - `skills\lightmonitor-engineering\SKILL.md` - implementation and testing guide.
+- No dedicated release skill yet: packaging is `scripts\build.bat` (also builds `LightMonitorSetup.exe`); never publish/tag unless explicitly asked (global git rule).
+- `docs\memory.md` - short non-normative handoff log (newest/current entries operative; promote lasting invariants into this file or a skill).
